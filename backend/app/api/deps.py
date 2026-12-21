@@ -15,6 +15,15 @@ are constructed per request from that session.
 - the verified JWT subject is the only trusted identity source; user ids
   from bodies/headers are never honoured, and any role claim in a token is
   ignored (authorization reads the database role in a later step).
+
+Role-based authorization (Step 6) adds two thin dependencies on top of
+``get_current_user``: ``get_current_admin`` and ``get_current_fan``. They
+read the freshly loaded database user's ``role`` field — never JWT claims,
+request bodies, query parameters, headers or frontend state — and return the
+same SQLAlchemy User object for the required role or raise a generic 403
+``insufficient permissions``. Authentication failures keep producing 401;
+403 is reserved for an authenticated, active user lacking the required
+role. ``fan`` and ``admin`` are separate explicit roles with no hierarchy.
 """
 
 from typing import Optional
@@ -113,3 +122,40 @@ def get_current_user(
     if user is None or not user.is_active:
         raise _credentials_failure()
     return user
+
+
+_INSUFFICIENT_PERMISSIONS_DETAIL = "insufficient permissions"
+
+
+def _forbidden() -> HTTPException:
+    """Uniform 403 for authenticated users without the required role."""
+    return HTTPException(
+        status_code=status.HTTP_403_FORBIDDEN,
+        detail=_INSUFFICIENT_PERMISSIONS_DETAIL,
+    )
+
+
+def get_current_admin(
+    current_user=Depends(get_current_user),
+):
+    """Return the authenticated User when the database role is 'admin'.
+
+    Raises HTTP 403 with a generic detail for any other role; authentication
+    failures already surface as 401 from ``get_current_user``.
+    """
+    if current_user.role != "admin":
+        raise _forbidden()
+    return current_user
+
+
+def get_current_fan(
+    current_user=Depends(get_current_user),
+):
+    """Return the authenticated User when the database role is 'fan'.
+
+    Raises HTTP 403 with a generic detail for any other role; authentication
+    failures already surface as 401 from ``get_current_user``.
+    """
+    if current_user.role != "fan":
+        raise _forbidden()
+    return current_user
