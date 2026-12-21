@@ -30,9 +30,15 @@ batting-side penalties (scoring_team_id = innings.batting_team_id) belong to
 the innings score; fielding-side penalties (scoring_team_id =
 innings.bowling_team_id) are a separate credit to the fielding team.
 
+Ball rows are immutable history attached to a soft-deleted-or-active match.
+Matches are soft-deleted only (`deleted_at` on matches); balls are never
+physically removed and sequence numbers never change, so replay and
+reconnection survive soft deletion untouched.
+
 Migration-level work intentionally NOT implemented here: the deferred
-match_teams cardinality/membership trigger and its parent-absent guard for
-cascading match deletion. This module contains no Python substitute; those
+match_teams cardinality/membership trigger. No deletion-related trigger
+behavior is required, because matches are soft-deleted only and child rows are
+never physically removed. This module contains no Python substitute; those
 objects must be created by the Alembic revision.
 """
 
@@ -146,49 +152,49 @@ class Ball(Base):
         ForeignKeyConstraint(
             ["match_id"],
             ["matches.id"],
-            ondelete="CASCADE",
+            ondelete="RESTRICT",
             name="fk_balls_match",
         ),
         ForeignKeyConstraint(
             ["innings_id", "match_id"],
             ["innings.id", "innings.match_id"],
-            ondelete="CASCADE",
+            ondelete="RESTRICT",
             name="fk_balls_innings_match",
         ),
         ForeignKeyConstraint(
             ["match_id", "scoring_team_id"],
             ["match_teams.match_id", "match_teams.team_id"],
-            ondelete="CASCADE",
+            ondelete="RESTRICT",
             name="fk_balls_scoring_team_match_teams",
         ),
         ForeignKeyConstraint(
             ["match_id", "batter_id"],
             ["match_players.match_id", "match_players.player_id"],
-            ondelete="CASCADE",
+            ondelete="RESTRICT",
             name="fk_balls_batter_match_players",
         ),
         ForeignKeyConstraint(
             ["match_id", "non_striker_id"],
             ["match_players.match_id", "match_players.player_id"],
-            ondelete="CASCADE",
+            ondelete="RESTRICT",
             name="fk_balls_non_striker_match_players",
         ),
         ForeignKeyConstraint(
             ["match_id", "bowler_id"],
             ["match_players.match_id", "match_players.player_id"],
-            ondelete="CASCADE",
+            ondelete="RESTRICT",
             name="fk_balls_bowler_match_players",
         ),
         ForeignKeyConstraint(
             ["match_id", "player_out_id"],
             ["match_players.match_id", "match_players.player_id"],
-            ondelete="CASCADE",
+            ondelete="RESTRICT",
             name="fk_balls_player_out_match_players",
         ),
         ForeignKeyConstraint(
             ["match_id", "fielder_id"],
             ["match_players.match_id", "match_players.player_id"],
-            ondelete="CASCADE",
+            ondelete="RESTRICT",
             name="fk_balls_fielder_match_players",
         ),
         UniqueConstraint(

@@ -29,7 +29,7 @@ class Team(Base):
     )
 
     players: Mapped[list["Player"]] = relationship(
-        "Player", back_populates="team", passive_deletes=True
+        "Player", back_populates="team"
     )
 
     __table_args__ = (

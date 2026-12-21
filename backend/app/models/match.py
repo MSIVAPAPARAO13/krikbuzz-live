@@ -11,10 +11,19 @@ teams belong to this match. They are DEFERRABLE INITIALLY DEFERRED because a
 match row cannot satisfy them until its two match_teams rows exist; match
 creation inserts the match, then both match_teams rows, then commits.
 
-Match deletion (approved design): hard delete cascades through every child
-foreign key; relationship collections use passive_deletes=True or are
-view-only so SQLAlchemy relies on the database cascades instead of loading
-and deleting children row by row.
+Match deletion policy: SOFT DELETE ONLY.
+- deleted_at is a timezone-aware nullable timestamp: NULL means the match is
+  active; a timestamp means it has been soft-deleted.
+- Physical deletion of match rows is prohibited; there is no hard-delete
+  path here, no ON DELETE CASCADE on match-owned foreign keys, and the ORM
+  session delete helper is never used for this operation.
+- Service-level deletion behaviour (future implementation): retrieve the
+  match, set deleted_at to the current UTC timestamp, commit; all related
+  MatchTeam, MatchPlayer, Innings, Ball, Prediction and ChatMessage rows
+  stay untouched and remain queryable for history.
+- Active-match queries in future repositories/services must filter with
+  `deleted_at IS NULL`; historical/admin queries may include soft-deleted
+  matches explicitly.
 """
 
 from datetime import datetime
@@ -47,7 +56,7 @@ class MatchTeam(Base):
         ForeignKeyConstraint(
             ["match_id"],
             ["matches.id"],
-            ondelete="CASCADE",
+            ondelete="RESTRICT",
             name="fk_match_teams_match",
         ),
         ForeignKeyConstraint(
@@ -84,6 +93,9 @@ class Match(Base):
     ball_sequence_counter: Mapped[int] = mapped_column(
         BigInteger, server_default=text("0"), nullable=False
     )
+    # Soft-delete marker: NULL = active match; timestamp = soft-deleted.
+    # Physical deletion of match rows is prohibited (see module docstring).
+    deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
@@ -92,12 +104,10 @@ class Match(Base):
         DateTime(timezone=True), server_default=func.now(), nullable=False
     )
 
-    innings: Mapped[list["Innings"]] = relationship(
-        "Innings", passive_deletes=True
-    )
+    innings: Mapped[list["Innings"]] = relationship("Innings")
     # Collections reached through single-column match FKs; kept view-only so
-    # ORM flushes never try to manage them and deletes always rely on
-    # database-side cascades.
+    # ORM flushes never try to manage them. Matches are soft-deleted only, so
+    # these are read paths, never delete paths.
     balls: Mapped[list["Ball"]] = relationship("Ball", viewonly=True)
     predictions: Mapped[list["Prediction"]] = relationship(
         "Prediction", viewonly=True

@@ -45,9 +45,7 @@ class ChatMessage(Base):
         DateTime(timezone=True), server_default=func.now(), nullable=False
     )
 
-    user: Mapped["User"] = relationship(
-        "User", back_populates="chat_messages", passive_deletes=True
-    )
+    user: Mapped["User"] = relationship("User", back_populates="chat_messages")
 
     __table_args__ = (
         ForeignKeyConstraint(
@@ -59,7 +57,7 @@ class ChatMessage(Base):
         ForeignKeyConstraint(
             ["match_id"],
             ["matches.id"],
-            ondelete="CASCADE",
+            ondelete="RESTRICT",
             name="fk_chat_messages_match",
         ),
         CheckConstraint(

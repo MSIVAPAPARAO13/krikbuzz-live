@@ -51,10 +51,10 @@ class User(Base):
     )
 
     predictions: Mapped[list["Prediction"]] = relationship(
-        "Prediction", back_populates="user", passive_deletes=True
+        "Prediction", back_populates="user"
     )
     chat_messages: Mapped[list["ChatMessage"]] = relationship(
-        "ChatMessage", back_populates="user", passive_deletes=True
+        "ChatMessage", back_populates="user"
     )
 
     __table_args__ = (

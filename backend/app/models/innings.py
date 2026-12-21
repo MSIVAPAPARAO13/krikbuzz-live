@@ -8,7 +8,9 @@ Composite anchors:
   -> match_teams prove both teams participate in this match.
 
 Runs, wickets and overs are never stored here; they are derived from balls so
-state cannot drift.
+state cannot drift. Innings rows are historical data: matches are
+soft-deleted only and innings are never physically removed, so the FK to
+matches is RESTRICT like every other match-owned reference.
 """
 
 from datetime import datetime
@@ -57,19 +59,19 @@ class Innings(Base):
         ForeignKeyConstraint(
             ["match_id"],
             ["matches.id"],
-            ondelete="CASCADE",
+            ondelete="RESTRICT",
             name="fk_innings_match",
         ),
         ForeignKeyConstraint(
             ["match_id", "batting_team_id"],
             ["match_teams.match_id", "match_teams.team_id"],
-            ondelete="CASCADE",
+            ondelete="RESTRICT",
             name="fk_innings_batting_team",
         ),
         ForeignKeyConstraint(
             ["match_id", "bowling_team_id"],
             ["match_teams.match_id", "match_teams.team_id"],
-            ondelete="CASCADE",
+            ondelete="RESTRICT",
             name="fk_innings_bowling_team",
         ),
         UniqueConstraint("match_id", "innings_no", name="uq_innings_match_number"),

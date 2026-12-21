@@ -62,9 +62,7 @@ class Prediction(Base):
         DateTime(timezone=True), server_default=func.now(), nullable=False
     )
 
-    user: Mapped["User"] = relationship(
-        "User", back_populates="predictions", passive_deletes=True
-    )
+    user: Mapped["User"] = relationship("User", back_populates="predictions")
 
     __table_args__ = (
         ForeignKeyConstraint(
@@ -76,13 +74,13 @@ class Prediction(Base):
         ForeignKeyConstraint(
             ["match_id"],
             ["matches.id"],
-            ondelete="CASCADE",
+            ondelete="RESTRICT",
             name="fk_predictions_match",
         ),
         ForeignKeyConstraint(
             ["innings_id", "match_id"],
             ["innings.id", "innings.match_id"],
-            ondelete="CASCADE",
+            ondelete="RESTRICT",
             name="fk_predictions_innings_match",
         ),
         UniqueConstraint(

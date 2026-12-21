@@ -97,12 +97,12 @@ def test_generated_scoring_columns():
     assert "extras_penalty" in norm(balls.c.total_runs.computed.sqltext)
 
 
-def test_ball_foreign_keys_and_cascades():
+def test_ball_foreign_keys_use_restrict_delete_behaviour():
     balls = Ball.__table__
     fk_constraints = balls.foreign_key_constraints
 
     by_name = {fk.name: fk for fk in fk_constraints}
-    assert by_name["fk_balls_match"].ondelete == "CASCADE"
+    assert by_name["fk_balls_match"].ondelete == "RESTRICT"
 
     innings_fk = by_name["fk_balls_innings_match"]
     assert [col.name for col in innings_fk.columns] == ["innings_id", "match_id"]
@@ -110,9 +110,11 @@ def test_ball_foreign_keys_and_cascades():
         ("innings", "id"),
         ("innings", "match_id"),
     ]
+    assert innings_fk.ondelete == "RESTRICT"
 
     scoring_fk = by_name["fk_balls_scoring_team_match_teams"]
     assert [col.name for col in scoring_fk.columns] == ["match_id", "scoring_team_id"]
+    assert scoring_fk.ondelete == "RESTRICT"
 
     participant_fks = [
         "fk_balls_batter_match_players",
@@ -124,7 +126,7 @@ def test_ball_foreign_keys_and_cascades():
     for name in participant_fks:
         fk = by_name[name]
         assert [col.name for col in fk.columns] == ["match_id", fk.columns[1].name]
-        assert fk.ondelete == "CASCADE"
+        assert fk.ondelete == "RESTRICT"
         assert [(fk.column.table.name, fk.column.name) for fk in fk.elements] == [
             ("match_players", "match_id"),
             ("match_players", "player_id"),
@@ -195,6 +197,7 @@ def test_innings_composite_anchor_and_team_membership_fks():
     for name in ("fk_innings_batting_team", "fk_innings_bowling_team"):
         fk = by_name[name]
         assert [col.name for col in fk.columns] == ["match_id", fk.columns[1].name]
+        assert fk.ondelete == "RESTRICT"
         assert [(fk.column.table.name, fk.column.name) for fk in fk.elements] == [
             ("match_teams", "match_id"),
             ("match_teams", "team_id"),
@@ -212,10 +215,61 @@ def test_match_player_squad_unique_and_anchors():
         "match_id",
         "team_id",
     ]
+    assert by_name["fk_match_players_match_team"].ondelete == "RESTRICT"
     assert [col.name for col in by_name["fk_match_players_player_team"].columns] == [
         "team_id",
         "player_id",
     ]
+
+
+def test_match_soft_delete_marker_and_no_child_soft_delete_columns():
+    matches = Match.__table__
+    deleted_at = matches.c["deleted_at"]
+    assert deleted_at.nullable is True
+    assert deleted_at.type.timezone is True
+    for table in Base.metadata.tables.values():
+        if table.name != "matches":
+            assert "deleted_at" not in table.c
+
+
+def test_no_match_owned_foreign_key_uses_cascade():
+    """Soft delete only: no FK pointing at match-owned tables may cascade."""
+    protected_targets = {"matches", "innings", "match_teams"}
+    offenders = []
+    for table in Base.metadata.tables.values():
+        for fk in table.foreign_key_constraints:
+            targets = {fk.column.table.name for fk in fk.elements}
+            if targets & protected_targets:
+                if fk.ondelete == "CASCADE":
+                    offenders.append((table.name, fk.name))
+    assert offenders == []
+
+
+def test_no_physical_delete_mechanisms_in_model_code():
+    from pathlib import Path
+
+    model_files = sorted(Path(__file__).resolve().parents[1].glob("app/models/*.py"))
+    assert model_files
+    for path in model_files:
+        source = path.read_text(encoding="utf-8")
+        assert "session.delete" not in source
+        assert "parent-absent" not in source
+        assert "passive_deletes" not in source
+        if path.name != "prediction.py" and path.name != "chat_message.py":
+            # CASCADE is allowed only for user-owned references (user
+            # deletion), never for match-owned history.
+            assert 'ondelete="CASCADE"' not in source
+
+
+def test_relationships_have_no_hard_delete_cascades():
+    from sqlalchemy.orm import configure_mappers
+
+    configure_mappers()
+    for mapper in Base.registry.mappers:
+        for rel in mapper.relationships:
+            assert "delete" not in rel.cascade
+            assert "delete-orphan" not in rel.cascade
+            assert rel.passive_deletes is not True
 
 
 def test_orm_relationships_configure_cleanly():

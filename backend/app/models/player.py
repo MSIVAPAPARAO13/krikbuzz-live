@@ -12,6 +12,9 @@ Composite anchors:
   equals the player's registered team.
 - (match_id, team_id) -> match_teams(match_id, team_id) proves the squad row's
   team participates in that match.
+
+Squad rows are historical data: matches are soft-deleted only and squad rows
+are never physically removed, so all match-owned foreign keys are RESTRICT.
 """
 
 from datetime import datetime
@@ -49,9 +52,7 @@ class Player(Base):
         DateTime(timezone=True), server_default=func.now(), nullable=False
     )
 
-    team: Mapped["Team"] = relationship(
-        "Team", back_populates="players", passive_deletes=True
-    )
+    team: Mapped["Team"] = relationship("Team", back_populates="players")
 
     __table_args__ = (
         ForeignKeyConstraint(
@@ -95,7 +96,7 @@ class MatchPlayer(Base):
         ForeignKeyConstraint(
             ["match_id"],
             ["matches.id"],
-            ondelete="CASCADE",
+            ondelete="RESTRICT",
             name="fk_match_players_match",
         ),
         ForeignKeyConstraint(
@@ -107,7 +108,7 @@ class MatchPlayer(Base):
         ForeignKeyConstraint(
             ["match_id", "team_id"],
             ["match_teams.match_id", "match_teams.team_id"],
-            ondelete="CASCADE",
+            ondelete="RESTRICT",
             name="fk_match_players_match_team",
         ),
         ForeignKeyConstraint(
