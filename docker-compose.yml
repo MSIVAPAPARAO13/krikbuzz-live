@@ -1,0 +1,51 @@
+# Krikbuzz Live local infrastructure.
+#
+# Only PostgreSQL and Redis are managed by Docker in Phase 1. The FastAPI
+# backend and the React frontend run locally (see README.md). Ports are bound
+# to the loopback interface so the services are not exposed beyond this host.
+#
+# Host-side ports 55432/6390 are used instead of 5432/6379 because machines
+# that already run a local PostgreSQL or Redis service keep those ports busy.
+# Inside the Compose network the standard ports still apply.
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: krikbuzz-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: krikbuzz
+      POSTGRES_PASSWORD: krikbuzz
+      POSTGRES_DB: krikbuzz
+    ports:
+      - "127.0.0.1:55432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U krikbuzz -d krikbuzz"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+
+  redis:
+    image: redis:7-alpine
+    container_name: krikbuzz-redis
+    restart: unless-stopped
+    # Append-only persistence keeps the cache survivable across restarts
+    # without any data-loss surprises during development.
+    command: ["redis-server", "--appendonly", "yes"]
+    ports:
+      - "127.0.0.1:6390:6379"
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 5s
+
+volumes:
+  postgres_data:
+  redis_data:
