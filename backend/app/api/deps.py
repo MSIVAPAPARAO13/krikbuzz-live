@@ -10,6 +10,7 @@ from fastapi import Depends
 from sqlalchemy.orm import Session
 
 from app.db.session import get_db
+from app.services.auth_service import AuthService, build_auth_service
 from app.services.match_service import MatchService, build_match_service
 from app.services.user_service import UserService, build_user_service
 
@@ -40,3 +41,9 @@ def get_match_service(
     session: Session = Depends(get_db),
 ) -> MatchService:
     return build_match_service(session)
+
+
+def get_auth_service(
+    session: Session = Depends(get_db),
+) -> AuthService:
+    return build_auth_service(session)

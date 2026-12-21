@@ -14,7 +14,7 @@ from app.models import User
 
 
 class UserRepository:
-    """Read-oriented access to the users table."""
+    """Read-oriented access to the users table plus fan creation."""
 
     def __init__(self, session: Session) -> None:
         self._session = session
@@ -36,3 +36,28 @@ class UserRepository:
             func.lower(User.email) == email.strip().lower()
         )
         return self._session.scalar(statement.limit(1)) is not None
+
+    def create(
+        self,
+        *,
+        email: str,
+        password_hash: str,
+        display_name: str,
+        role: str = "fan",
+    ) -> User:
+        """Stage a new user and flush to obtain database-generated values.
+
+        Transaction boundaries stay with the caller/service: this method only
+        add/flushes; it never commits or rolls back. Physical deletion is
+        intentionally absent.
+        """
+        user = User(
+            email=email,
+            password_hash=password_hash,
+            display_name=display_name,
+            role=role,
+        )
+        self._session.add(user)
+        self._session.flush()
+        return user
+
