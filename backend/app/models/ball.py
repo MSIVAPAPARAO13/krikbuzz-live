@@ -253,12 +253,14 @@ class Ball(Base):
             name="balls_wicket_requires_delivery",
         ),
         CheckConstraint(
-            "batter_id IS DISTINCT FROM non_striker_id",
+            "(batter_id IS NULL AND non_striker_id IS NULL) "
+            "OR batter_id IS DISTINCT FROM non_striker_id",
             name="balls_batters_distinct",
         ),
         CheckConstraint(
-            "bowler_id IS DISTINCT FROM batter_id "
-            "AND bowler_id IS DISTINCT FROM non_striker_id",
+            "(batter_id IS NULL AND non_striker_id IS NULL AND bowler_id IS NULL) "
+            "OR (bowler_id IS DISTINCT FROM batter_id "
+            "AND bowler_id IS DISTINCT FROM non_striker_id)",
             name="balls_bowler_distinct_from_batters",
         ),
         CheckConstraint(
