@@ -16,7 +16,7 @@ penalties never belong to deliveries by database constraint.
 
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 WicketType = Literal[
     "bowled",
@@ -84,8 +84,32 @@ class PenaltyEvent(BaseModel):
 
 
 class BallStreamEvent(BaseModel):
-    """Discriminated replay event union for /api/matches/:id/balls payloads."""
+    """Replay event union for /api/matches/:id/balls payloads.
+
+    Exactly one payload branch is valid, selected by the ``event``
+    discriminator, preserving the agreed external shape
+    ``{"event": "delivery", "delivery": {...}}`` /
+    ``{"event": "penalty", "penalty": {...}}``. The after-validator rejects:
+    a missing payload, both payloads, or a payload that contradicts the
+    discriminator. (A Pydantic tagged/discriminated union was considered;
+    it cannot express this wrapper shape with sibling optional fields
+    without restructuring the agreed contract.)
+    """
 
     event: Literal["delivery", "penalty"]
     delivery: BallEvent | None = None
     penalty: PenaltyEvent | None = None
+
+    @model_validator(mode="after")
+    def _exactly_one_payload(self) -> "BallStreamEvent":
+        if self.event == "delivery":
+            if self.delivery is None:
+                raise ValueError("event 'delivery' requires a delivery payload")
+            if self.penalty is not None:
+                raise ValueError("event 'delivery' must not carry a penalty payload")
+        else:
+            if self.penalty is None:
+                raise ValueError("event 'penalty' requires a penalty payload")
+            if self.delivery is not None:
+                raise ValueError("event 'penalty' must not carry a delivery payload")
+        return self

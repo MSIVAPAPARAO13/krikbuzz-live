@@ -81,6 +81,40 @@ def test_public_signup_cannot_assign_admin_role():
     assert "role" in str(excinfo.value)
 
 
+def test_whitespace_only_password_is_rejected():
+    with pytest.raises(ValidationError):
+        SignupRequest(email="fan@example.com", password="        ", name="Ravi")
+    with pytest.raises(ValidationError):
+        SignupRequest(email="fan@example.com", password="\t\n  ", name="Ravi")
+    with pytest.raises(ValidationError):
+        LoginRequest(email="fan@example.com", password="   ")
+    with pytest.raises(ValidationError):
+        LoginRequest(email="fan@example.com", password="")
+
+
+def test_valid_password_with_surrounding_whitespace_is_preserved_exactly():
+    raw = "  password123  "
+    signup = SignupRequest(email="fan@example.com", password=raw, name="Ravi")
+    assert signup.password == raw
+    login = LoginRequest(email="fan@example.com", password=raw)
+    assert login.password == raw
+    embedded = "pass word\t123"
+    assert SignupRequest(
+        email="fan@example.com", password=embedded, name="Ravi"
+    ).password == embedded
+    dumped = signup.model_dump()
+    assert dumped["password"] == raw
+
+
+def test_password_length_validation_still_applies():
+    with pytest.raises(ValidationError):
+        SignupRequest(email="fan@example.com", password="short", name="Ravi")
+    with pytest.raises(ValidationError):
+        SignupRequest(
+            email="fan@example.com", password="x" * 129, name="Ravi"
+        )
+
+
 def test_login_request_validates_fields():
     assert LoginRequest(
         email="fan@example.com", password="password123"
@@ -268,9 +302,69 @@ def test_standalone_penalty_event_representation():
         )
 
 
-def test_ball_stream_event_discriminates_kinds():
-    both = BallStreamEvent(event="penalty", penalty=None, delivery=None)
-    assert both.event == "penalty"
+def test_ball_stream_event_accepts_exactly_one_branch():
+    delivery_payload = _delivery()
+    penalty_payload = {
+        "sequence": 38,
+        "innings": 1,
+        "over": 7,
+        "penalty_runs": 5,
+        "scoring_team_id": 1,
+    }
+
+    stream_delivery = BallStreamEvent(event="delivery", delivery=delivery_payload)
+    assert stream_delivery.delivery.over == 7 and stream_delivery.penalty is None
+
+    stream_penalty = BallStreamEvent(event="penalty", penalty=penalty_payload)
+    assert stream_penalty.penalty.penalty_runs == 5
+    assert stream_penalty.delivery is None
+
+
+def test_ball_stream_event_rejects_invalid_combinations():
+    delivery_payload = _delivery()
+    penalty_payload = {
+        "sequence": 38,
+        "innings": 1,
+        "over": 7,
+        "penalty_runs": 5,
+        "scoring_team_id": 1,
+    }
+
+    # Missing both payloads.
+    with pytest.raises(ValidationError):
+        BallStreamEvent(event="delivery", delivery=None, penalty=None)
+    with pytest.raises(ValidationError):
+        BallStreamEvent(event="penalty", penalty=None, delivery=None)
+
+    # Both payloads supplied.
+    with pytest.raises(ValidationError):
+        BallStreamEvent(
+            event="delivery",
+            delivery=delivery_payload,
+            penalty=penalty_payload,
+        )
+    with pytest.raises(ValidationError):
+        BallStreamEvent(
+            event="penalty",
+            penalty=penalty_payload,
+            delivery=delivery_payload,
+        )
+
+    # Payload contradicts the discriminator.
+    with pytest.raises(ValidationError):
+        BallStreamEvent(event="penalty", delivery=delivery_payload)
+    with pytest.raises(ValidationError):
+        BallStreamEvent(event="delivery", penalty=penalty_payload)
+
+    # Invalid discriminator value.
+    with pytest.raises(ValidationError):
+        BallStreamEvent(event="timeout", delivery=delivery_payload)
+
+    # Invalid nested payload still fails field validation.
+    broken_delivery = dict(delivery_payload)
+    broken_delivery["delivery_number_in_over"] = 0
+    with pytest.raises(ValidationError):
+        BallStreamEvent(event="delivery", delivery=broken_delivery)
 
 
 # ---------------------------------------------------------------- scoreboard
