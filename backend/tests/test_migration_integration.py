@@ -356,6 +356,24 @@ def test_soft_delete_preserves_all_related_records(session):
     assert session.get(Ball, legal.id) is not None
     assert session.get(Ball, wide.id) is not None
 
+    # Restoration: setting deleted_at back to NULL reactivates the match
+    # without touching any related historical record.
+    match.deleted_at = None
+    session.commit()
+    active = session.scalar(
+        select(Match).where(Match.id == match.id, Match.deleted_at.is_(None))
+    )
+    assert active is not None
+    restored_counts = {
+        "match_teams": session.query(MatchTeam).filter_by(match_id=match.id).count(),
+        "match_players": session.query(MatchPlayer).filter_by(match_id=match.id).count(),
+        "innings": session.query(Innings).filter_by(match_id=match.id).count(),
+        "balls": session.query(Ball).filter_by(match_id=match.id).count(),
+        "predictions": session.query(Prediction).filter_by(match_id=match.id).count(),
+        "chat": session.query(ChatMessage).filter_by(match_id=match.id).count(),
+    }
+    assert restored_counts == counts_before
+
 
 # ----------------------------------------------------------------------
 # C. Hard deletion protection
@@ -569,6 +587,11 @@ def test_delivery_types_and_generated_columns(session):
     assert legal.is_legal is True and legal.batter_faced is True and legal.total_runs == 4
     assert wide.is_legal is False and wide.batter_faced is False and wide.total_runs == 1
     assert no_ball.is_legal is False and no_ball.batter_faced is True and no_ball.total_runs == 3
+    # NULL wicket_type must evaluate dismissed to FALSE, not NULL: the
+    # stored expression is "wicket_type IS NOT NULL AND <> 'retired_hurt'".
+    assert legal.dismissed is False
+    assert wide.dismissed is False
+    assert no_ball.dismissed is False
     assert retired_hurt.dismissed is False
 
 
