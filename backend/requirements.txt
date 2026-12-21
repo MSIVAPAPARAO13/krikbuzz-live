@@ -7,6 +7,7 @@ redis==5.2.1
 alembic==1.14.0
 email-validator==2.2.0
 argon2-cffi==23.1.0
+pyjwt==2.10.1
 
 # Test dependencies
 pytest==8.3.4

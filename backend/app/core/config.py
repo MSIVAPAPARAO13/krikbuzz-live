@@ -16,6 +16,7 @@ Database URL handling:
 from functools import lru_cache
 from urllib.parse import quote_plus
 
+from pydantic import SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -41,6 +42,13 @@ class Settings(BaseSettings):
 
     # Redis endpoint
     redis_url: str = "redis://localhost:6379/0"
+
+    # JWT access tokens. The secret is a SecretStr so accidental logging of
+    # settings never renders it; no usable secret is ever hardcoded or given
+    # an insecure fallback. Token functions raise a configuration error when
+    # the secret is missing, empty or shorter than 32 characters.
+    jwt_secret_key: SecretStr | None = None
+    jwt_access_token_expire_minutes: int = 30
 
     # PostgreSQL: either explicit parts (recommended) or a ready-made URL.
     db_host: str = "localhost"
