@@ -35,6 +35,10 @@ class Settings(BaseSettings):
     debug: bool = False
     log_level: str = "INFO"
 
+    # CORS: origins allowed to call this API from a browser. Explicit origins
+    # (never "*") so allow_credentials works for future authentication.
+    cors_origins: list[str] = ["http://localhost:5173"]
+
     # Redis endpoint
     redis_url: str = "redis://localhost:6379/0"
 
