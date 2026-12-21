@@ -12,7 +12,7 @@ from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
 
 from app.core.config import get_settings
-from app.db.session import engine
+from app.db.database import engine
 
 
 def test_database_connectivity():

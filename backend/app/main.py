@@ -14,7 +14,7 @@ from fastapi import FastAPI
 from app.api.health import router as health_router
 from app.core.config import get_settings
 from app.core.logging import configure_logging
-from app.db.session import check_database_connection, engine
+from app.db.database import check_database_connection, dispose_engine
 from app.services.redis_client import redis_manager
 
 logger = logging.getLogger("krikbuzz")
@@ -47,7 +47,7 @@ async def lifespan(app: FastAPI):
     yield
 
     await redis_manager.close()
-    engine.dispose()
+    dispose_engine()
     logger.info("%s shut down cleanly", settings.app_name)
 
 

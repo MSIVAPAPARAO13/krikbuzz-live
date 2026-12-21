@@ -1,42 +1,55 @@
 # Krikbuzz Live local infrastructure.
 #
-# Only PostgreSQL and Redis are managed by Docker in Phase 1. The FastAPI
-# backend and the React frontend run locally (see README.md). Ports are bound
-# to the loopback interface so the services are not exposed beyond this host.
+# Services managed by Docker in Phase 1: PostgreSQL 17 (primary datastore)
+# and Redis (cache/messaging). The FastAPI backend and the React frontend run
+# locally (see README.md).
 #
-# Host-side ports 55432/6390 are used instead of 5432/6379 because machines
-# that already run a local PostgreSQL or Redis service keep those ports busy.
-# Inside the Compose network the standard ports still apply.
+# Port mappings are loopback-only (127.0.0.1) so nothing is exposed beyond
+# this machine. The host-side ports default to the standards (5432/6379) and
+# can be overridden in the repository-root .env file for machines where those
+# ports are already occupied by native services.
 
 services:
   postgres:
-    image: postgres:16-alpine
+    # Official PostgreSQL image, major version pinned for reproducibility.
+    image: postgres:17-alpine
     container_name: krikbuzz-postgres
+    # Restart automatically after daemon reboots or container crashes,
+    # but never restart deliberately stopped containers.
     restart: unless-stopped
     environment:
-      POSTGRES_USER: krikbuzz
-      POSTGRES_PASSWORD: krikbuzz
+      # The superuser name is fixed to the PostgreSQL default.
+      POSTGRES_USER: postgres
+      # Password is supplied from the repository-root .env file (never
+      # committed). ':?' makes Compose fail loudly if it is missing.
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in the repository root .env file}
+      # Database created automatically on first volume initialisation.
       POSTGRES_DB: krikbuzz
     ports:
-      - "127.0.0.1:55432:5432"
+      # host port is configurable because native PostgreSQL/Redis services
+      # often already occupy 5432/6379 on developer machines.
+      - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
     volumes:
+      # Named volume keeps data across container restarts, recreation and
+      # `docker compose down`; only `docker compose down -v` deletes it.
       - postgres_data:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U krikbuzz -d krikbuzz"]
+      test: ["CMD-SHELL", "pg_isready -U postgres -d krikbuzz"]
       interval: 5s
       timeout: 5s
       retries: 10
       start_period: 10s
+    networks:
+      - krikbuzz-net
 
   redis:
     image: redis:7-alpine
     container_name: krikbuzz-redis
     restart: unless-stopped
-    # Append-only persistence keeps the cache survivable across restarts
-    # without any data-loss surprises during development.
+    # Append-only persistence keeps the cache survivable across restarts.
     command: ["redis-server", "--appendonly", "yes"]
     ports:
-      - "127.0.0.1:6390:6379"
+      - "127.0.0.1:${REDIS_PORT:-6379}:6379"
     volumes:
       - redis_data:/data
     healthcheck:
@@ -45,7 +58,13 @@ services:
       timeout: 5s
       retries: 10
       start_period: 5s
+    networks:
+      - krikbuzz-net
 
 volumes:
   postgres_data:
   redis_data:
+
+networks:
+  krikbuzz-net:
+    driver: bridge

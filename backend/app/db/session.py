@@ -1,29 +1,15 @@
-"""SQLAlchemy 2.x engine, session factory and FastAPI dependency.
+"""Session factory and the FastAPI database-session dependency.
 
-Connectivity notes:
-- The engine uses the psycopg 3 driver (``postgresql+psycopg://`` URLs).
-- Connections are created lazily by the pool; nothing connects at import time.
-- ``pool_pre_ping`` recovers gracefully after PostgreSQL restarts.
-- No schema or migrations are created in Phase 1; tables arrive in Phase 2.
+- SessionLocal: the sessionmaker bound to the engine in app.db.database.
+- get_db: FastAPI dependency that opens one session per request and always
+  closes it afterwards, so connections return to the pool instead of leaking.
 """
 
 from collections.abc import Generator
 
-from sqlalchemy import create_engine, text
 from sqlalchemy.orm import Session, sessionmaker
 
-from app.core.config import get_settings
-
-settings = get_settings()
-
-engine = create_engine(
-    settings.database_url,
-    pool_pre_ping=True,
-    pool_size=5,
-    max_overflow=10,
-    pool_timeout=30,
-    pool_recycle=1800,
-)
+from app.db.database import engine
 
 SessionLocal = sessionmaker(
     bind=engine,
@@ -34,20 +20,9 @@ SessionLocal = sessionmaker(
 
 
 def get_db() -> Generator[Session, None, None]:
-    """FastAPI dependency yielding a scoped database session per request."""
+    """Yield a request-scoped database session and guarantee its closure."""
     db = SessionLocal()
     try:
         yield db
     finally:
         db.close()
-
-
-def check_database_connection() -> None:
-    """Run a lightweight connectivity probe (SELECT 1).
-
-    Raises:
-        sqlalchemy.exc.OperationalError: if PostgreSQL is unreachable.
-        sqlalchemy.exc.DBAPIError: for other driver-level failures.
-    """
-    with engine.connect() as connection:
-        connection.execute(text("SELECT 1"))

@@ -1,13 +1,14 @@
 # Krikbuzz Live
 
 **Krikbuzz Live** is a production-oriented, real-time cricket match centre. When
-complete, users will be able to follow live scores, receive ball-by-ball updates,
-read AI-generated commentary, predict runs for upcoming overs, chat with other
-fans in real time, view prediction leaderboards and ask AI questions about match
-statistics.
+complete, users will be able to follow live scores, receive ball-by-ball
+updates, read AI-generated commentary, predict runs for upcoming overs, chat
+with other fans in real time, view prediction leaderboards and ask AI questions
+about match statistics.
 
 The project is built incrementally, phase by phase. **This repository currently
-contains Phase 1 only: the project foundation and environment setup.**
+contains Phase 1 only: project foundation plus PostgreSQL (Docker), SQLAlchemy
+2.x and FastAPI database connectivity.**
 
 ---
 
@@ -16,16 +17,17 @@ contains Phase 1 only: the project foundation and environment setup.**
 Phase 1 establishes a clean, maintainable and scalable foundation:
 
 - A structured FastAPI backend with environment-based configuration.
-- SQLAlchemy 2.x connectivity to PostgreSQL (engine, session factory, reusable
-  request-scoped session dependency). No domain tables yet; those are designed in
-  Phase 2.
+- SQLAlchemy 2.x connectivity to PostgreSQL 17 running in Docker: engine,
+  session factory, reusable request-scoped session dependency and a startup
+  connectivity probe (`SELECT 1`). No domain tables yet; the schema is designed
+  in a later phase.
 - An asynchronous Redis client with a connection manager wired into the
   application startup/shutdown lifecycle.
 - A health endpoint (`GET /api/health`) returning exactly `{"status": "ok"}`.
 - A React (Vite) frontend with React Router, Bootstrap, Axios and a reusable
   layout plus home page.
-- Docker Compose management of PostgreSQL and Redis with health checks and
-  persistent storage.
+- Docker Compose management of PostgreSQL 17 and Redis with health checks,
+  persistent storage and an explicit network.
 - Initial backend tests covering the health endpoint, application
   initialisation and infrastructure connectivity.
 
@@ -42,117 +44,95 @@ chat, AI commentary and leaderboard features, authentication.
 | Frontend | React 18, Vite, JavaScript, React Router, Bootstrap 5, Axios |
 | Backend | Python, FastAPI, Pydantic (pydantic-settings), SQLAlchemy 2.x |
 | Database driver | Psycopg 3 (`postgresql+psycopg://` URLs) |
-| Database | PostgreSQL 16 |
+| Database | PostgreSQL 17 (official `postgres:17-alpine` image) |
 | Cache / messaging | Redis 7 (async client via `redis.asyncio`) |
 | Development infrastructure | Docker, Docker Compose, Git |
 
 ---
 
-## 3. Architecture Overview
+## 3. PostgreSQL Architecture
 
 ```
-┌────────────────────┐         HTTP (Axios)          ┌────────────────────┐
-│  React + Vite      │  ───────────────────────────► │  FastAPI           │
-│  (frontend)        │   GET /api/health             │  (backend)         │
-└────────────────────┘                               └─────────┬──────────┘
-                                                               │
-                                        ┌──────────────────────┼───────────────┐
-                                        │                      │               │
-                                 ┌──────▼──────┐       ┌───────▼─────┐   ┌─────▼─────┐
-                                 │ PostgreSQL  │       │    Redis    │   │ (Phase 2+)│
-                                 │ (domain     │       │ (async      │   │ WebSockets│
-                                 │  data)      │       │  client)    │   │ etc.)     │
-                                 └─────────────┘       └─────────────┘   └───────────┘
+┌────────────────────┐      HTTP (Axios)       ┌──────────────────────┐
+│  React + Vite       │ ──────────────────────► │  FastAPI (uvicorn)   │
+│  (frontend)         │  GET /api/health        │        │             │
+└────────────────────┘                          │        │ get_db()    │
+                                                │        ▼             │
+                                                │  SQLAlchemy Session  │
+                                                │        │             │
+                                                │        ▼             │
+                                                │  Engine + Pool       │
+                                                │  (psycopg 3 driver)  │
+                                                └────────┬─────────────┘
+                                                         │ SQL over TCP
+                                             ┌───────────▼────────────┐
+                                             │ Docker container        │
+                                             │ krikbuzz-postgres       │
+                                             │ postgres:17-alpine      │
+                                             │ volume postgres_data    │
+                                             └────────────────────────┘
+                                             ┌───────────┐
+                                             │ Redis     │ (cache/messaging)
+                                             │ container │
+                                             └───────────┘
 ```
 
-- The **backend** is a single FastAPI service organised into `core`
-  (configuration/logging), `api` (routers), `db` (engine/sessions), `services`
-  (Redis manager today, domain services later), and in Phase 2 `models`
-  (SQLAlchemy tables) and `schemas` (Pydantic request/response models).
-- PostgreSQL and Redis run as Docker containers on the local machine; the
-  backend and frontend run locally during development and connect over
-  loopback.
-- Redis is consumed through an **asynchronous** client (`redis.asyncio`) so the
-  later WebSocket/Pub/Sub phases reuse the same connection lifecycle.
-- The database session dependency is synchronous SQLAlchemy 2.x: FastAPI runs
-  sync dependencies and routes in a threadpool, which keeps Phase 1 simple
-  while leaving the async Redis path in place for real-time work later.
+In words:
+
+- PostgreSQL runs as one Docker container with its files in a named volume.
+- The FastAPI process runs on your machine and reaches the container through
+  the loopback-published port (`127.0.0.1:5432` by default).
+- Inside the application, a request handler receives a *Session* from the
+  `get_db` dependency; the Session talks SQL through the *Engine's* connection
+  pool and the psycopg 3 driver; psycopg 3 opens a TCP connection to
+  PostgreSQL and exchanges queries and results.
 
 ---
 
-## 4. Project Directory Structure
+## 4. Docker Configuration Explained
 
-```
-krikbuzz-live/                  (repository root)
-├── backend/
-│   ├── app/
-│   │   ├── __init__.py
-│   │   ├── main.py             FastAPI app factory + lifespan wiring
-│   │   ├── core/
-│   │   │   ├── config.py       Environment-based settings (pydantic-settings)
-│   │   │   └── logging.py      Logging configuration
-│   │   ├── api/
-│   │   │   └── health.py       GET /api/health router
-│   │   ├── db/
-│   │   │   └── session.py      Engine, session factory, get_db dependency
-│   │   └── services/
-│   │       └── redis_client.py Async Redis connection manager
-│   ├── tests/
-│   │   ├── test_health.py      Health endpoint + lifespan tests
-│   │   └── test_connectivity.py PostgreSQL/Redis connectivity tests
-│   ├── requirements.txt
-│   ├── pytest.ini
-│   ├── .env.example
-│   └── Dockerfile              Ready for later phases
-├── frontend/
-│   ├── src/
-│   │   ├── components/
-│   │   │   └── Layout.jsx      Reusable layout shell (header/content/footer)
-│   │   ├── pages/
-│   │   │   └── Home.jsx        Home page
-│   │   ├── services/
-│   │   │   └── api.js          Shared Axios instance
-│   │   ├── hooks/
-│   │   │   └── useSystemStatus.js  Polls /api/health for status
-│   │   ├── App.jsx             Route definitions
-│   │   └── main.jsx            Bootstrap CSS + router bootstrap
-│   ├── index.html
-│   ├── vite.config.js
-│   ├── package.json
-│   ├── .env.example
-│   └── Dockerfile              Ready for later phases
-├── docker-compose.yml          PostgreSQL + Redis
-├── .gitignore
-└── README.md
-```
+`docker-compose.yml` defines two services, `postgres` and `redis`, attached to
+an explicit bridge network `krikbuzz-net` so they can also address each other
+by service name inside the Docker network.
 
-### Responsibility of each major directory
+PostgreSQL service, line by line:
 
-| Directory | Responsibility |
-| --- | --- |
-| `backend/app/core` | Cross-cutting configuration: settings loaded from the environment, logging setup. Knows nothing about HTTP or domain logic. |
-| `backend/app/api` | HTTP surface. Routers translate requests into service calls and return responses. Contains no business rules or SQL. |
-| `backend/app/db` | SQLAlchemy engine, session factory and the request-scoped session dependency. Owns connectivity and pooling, not domain logic. |
-| `backend/app/services` | Infrastructure and (in later phases) domain services. Currently holds the async Redis connection manager. |
-| `backend/app/models`, `backend/app/schemas` | Not created yet. They arrive in Phase 2 with the domain tables (SQLAlchemy models) and Pydantic schemas respectively. Creating empty packages now would violate the project rule against empty modules. |
-| `backend/tests` | Automated tests: API behaviour and infrastructure connectivity, with no dependency on production services. |
-| `frontend/src/components` | Reusable UI building blocks (layout shell; future shared widgets). |
-| `frontend/src/pages` | Route-level screens (home page now, match centre later). |
-| `frontend/src/services` | Outbound HTTP access through the shared Axios instance. |
-| `frontend/src/hooks` | Reusable React hooks consuming the service layer. |
+| Setting | Value | Why |
+| --- | --- | --- |
+| `image: postgres:17-alpine` | official image, version pinned | reproducible installs; alpine keeps it small |
+| `container_name` | `krikbuzz-postgres` | stable name for `docker exec`/`docker inspect` commands |
+| `restart: unless-stopped` | policy | auto-restart after daemon reboot or crash, but never resurrect a container you stopped deliberately |
+| `POSTGRES_USER: postgres` | env | the PostgreSQL superuser is the default `postgres` user |
+| `POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?...}` | env | password is read from the repository-root `.env` file; Compose aborts with a clear message if it is missing, so nothing runs with a silent default credential |
+| `POSTGRES_DB: krikbuzz` | env | the `krikbuzz` database is created automatically on first initialisation of the volume |
+| `ports: 127.0.0.1:${POSTGRES_PORT:-5432}:5432` | mapping | publishes the container's PostgreSQL port to your machine on loopback only; the host port defaults to 5432 and can be overridden when a native PostgreSQL already occupies it |
+| `volumes: postgres_data:/var/lib/postgresql/data` | named volume | data survives container restarts, recreation and `docker compose down`; only `docker compose down -v` deletes it |
+| `healthcheck` (`pg_isready -U postgres -d krikbuzz`) | check | Docker polls readiness every 5s; `docker ps` shows `healthy` only when PostgreSQL actually accepts connections |
+| `networks: krikbuzz-net` | bridge network | keeps the project's containers on one private network |
+
+The Redis service uses the same pattern (`redis:7-alpine`, append-only
+persistence, `redis-cli ping` health check, `redis_data` volume, restart
+policy, same network) with a configurable loopback host port defaulting to
+6379.
+
+Credentials are never hardcoded: `docker-compose.yml` itself contains no
+password, only a required variable reference. The development-only password
+lives in the git-ignored root `.env` file.
 
 ---
 
 ## 5. Prerequisites
 
 - **Git** (2.x or newer)
-- **Docker Desktop** (or Docker Engine + Docker Compose v2)
-- **Python 3.11+** (3.12/3.13 recommended)
+- **Docker Desktop for Windows** running (the Linux engine must be up before
+  any `docker compose` command succeeds)
+- **Python 3.11+** (3.12 recommended; use a Windows CPython build, not an
+  MSYS2 Python, so binary wheels such as psycopg match)
 - **Node.js 18+** with npm
 
-Verify installations:
+Verify installations (PowerShell):
 
-```bash
+```powershell
 git --version
 docker --version
 docker compose version
@@ -162,213 +142,352 @@ node --version
 
 ---
 
-## 6. Python Environment Setup
+## 6. Environment Variable Configuration
 
-From the repository root:
+Two `.env` files exist and both real versions are git-ignored:
+`.env.example` files are the committed templates.
 
-```bash
+### Repository root `.env` (Docker Compose)
+
+Create it from the template:
+
+```powershell
+Copy-Item .env.example .env
+```
+
+Then edit `.env` and set a development-only password:
+
+```dotenv
+POSTGRES_PASSWORD=choose-your-dev-password
+# Optional port overrides when native services occupy 5432/6379:
+# POSTGRES_PORT=5432
+# REDIS_PORT=6379
+```
+
+Docker Compose reads this file automatically for variable interpolation in
+`docker-compose.yml`.
+
+### Backend `backend/.env` (application settings)
+
+Create it from the template:
+
+```powershell
+Copy-Item backend\.env.example backend\.env
+```
+
+Two equivalent ways to point the backend at PostgreSQL:
+
+1. **Parts (recommended).** Set `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER`,
+   `DB_PASSWORD`. The application builds the SQLAlchemy URL itself and
+   percent-encodes every component, so passwords containing `@ : / %` or
+   spaces work without manual escaping.
+2. **Full URL.** Set:
+
+   ```dotenv
+   DATABASE_URL=postgresql+psycopg://postgres:YOUR_PASSWORD@localhost:5432/krikbuzz
+   ```
+
+   With this form you must percent-encode special characters in the password
+   yourself: `@` → `%40`, `:` → `%3A`, `/` → `%2F`, `%` → `%25`.
+
+The values must match Docker Compose: user `postgres`, database `krikbuzz`,
+password equal to root `.env`'s `POSTGRES_PASSWORD`, and port equal to the
+published host port (`POSTGRES_PORT` or the default 5432).
+
+### Frontend `frontend/.env` (optional)
+
+| Variable | Purpose | Default |
+| --- | --- | --- |
+| `VITE_API_BASE_URL` | Base URL used by the shared Axios instance | `http://localhost:8000/api` |
+
+### Security rules applied
+
+- `.env` files are excluded by `.gitignore`; only `*.env.example` templates are
+  tracked.
+- Settings objects redact their `repr`, and the application never logs
+  `DATABASE_URL`, `DB_PASSWORD` or `POSTGRES_PASSWORD`.
+- The compose file fails fast when `POSTGRES_PASSWORD` is unset rather than
+  silently using a default credential.
+
+---
+
+## 7. Backend and Frontend Setup
+
+Backend (PowerShell, from the repository root):
+
+```powershell
 cd backend
 python -m venv .venv
-```
-
-Activate it:
-
-- Windows (PowerShell): `.venv\Scripts\Activate.ps1`
-- macOS / Linux: `source .venv/bin/activate`
-
-(On PowerShell you may first need
-`Set-ExecutionPolicy -Scope CurrentUser RemoteSigned`.)
-
----
-
-## 7. Backend Installation
-
-With the virtual environment active, from `backend/`:
-
-```bash
+.\.venv\Scripts\Activate.ps1
 pip install -r requirements.txt
+Copy-Item .env.example .env   # then edit credentials as described above
 ```
 
-Create your local environment file:
+If `Activate.ps1` is blocked, run
+`Set-ExecutionPolicy -Scope CurrentUser RemoteSigned` first, or invoke
+`.venv\Scripts\python.exe` directly as shown in the verification section.
 
-```bash
-cp .env.example .env        # macOS / Linux
-copy .env.example .env      # Windows
-```
+Frontend:
 
-Adjust `DATABASE_URL` and `REDIS_URL` in `backend/.env` only if you changed the
-docker-compose credentials or ports.
-
----
-
-## 8. Frontend Installation
-
-From the repository root:
-
-```bash
+```powershell
 cd frontend
 npm install
 ```
 
-Optionally create `frontend/.env` from `frontend/.env.example` if the backend is
-not reachable at `http://localhost:8000`.
-
 ---
 
-## 9. PostgreSQL and Redis Startup
+## 8. Starting and Stopping PostgreSQL
 
-From the repository root:
+Start only PostgreSQL (Redis can be started the same way):
 
-```bash
-docker compose up -d
+```powershell
+docker compose up -d postgres
 ```
 
-Check readiness (both should report `healthy`):
+Stop containers without touching data:
 
-```bash
-docker compose ps
+```powershell
+docker compose stop postgres
 ```
 
-Stop the services with `docker compose down` (data persists in named volumes;
-use `docker compose down -v` to delete them deliberately).
+Stop and remove the containers (the named volume keeps the data):
 
-Port bindings are restricted to the loopback interface (`127.0.0.1`), so
-PostgreSQL and Redis are reachable from this machine only and are not published
-to the network. The containers publish host ports `127.0.0.1:55432` and
-`127.0.0.1:6390` (mapping to the standard container ports 5432/6379) because
-development machines frequently already run a local PostgreSQL or Redis that
-occupies 5432/6379. Within the Compose network, services address each other by
-service name (`postgres`, `redis`) on the standard ports.
+```powershell
+docker compose down
+```
 
----
+Delete the data deliberately (destructive; only when you want a fresh
+database):
 
-## 10. Environment Variable Configuration
-
-All values live in environment variables; `backend/.env` is a local convenience
-layer loaded by pydantic-settings. Real `.env` files are git-ignored, and no
-credentials appear in code, logs or test output.
-
-### Backend (`backend/.env`)
-
-| Variable | Purpose | Local default |
-| --- | --- | --- |
-| `APP_NAME` | Application name shown in API metadata | `Krikbuzz Live` |
-| `ENVIRONMENT` | Environment label (`development`, `production`, ...) | `development` |
-| `DEBUG` | Debug flag for framework diagnostics | `true` |
-| `LOG_LEVEL` | Root log verbosity (`INFO`, `DEBUG`, ...) | `INFO` |
-| `DATABASE_URL` | SQLAlchemy URL for PostgreSQL via psycopg 3 | `postgresql+psycopg://krikbuzz:krikbuzz@localhost:55432/krikbuzz` |
-| `REDIS_URL` | Redis connection URL | `redis://localhost:6390/0` |
-
-### Frontend (`frontend/.env`)
-
-| Variable | Purpose | Local default |
-| --- | --- | --- |
-| `VITE_API_BASE_URL` | Base URL used by the shared Axios instance | `http://localhost:8000/api` |
-
-For production deployments, change the PostgreSQL and Redis credentials away
-from the local development defaults and supply the real values through your
-hosting platform's secret management, never through committed files.
+```powershell
+docker compose down -v
+```
 
 ---
 
-## 11. Backend Execution Commands
+## 9. How FastAPI Connects to PostgreSQL (SQLAlchemy concepts)
 
-From `backend/` with the virtual environment active:
+- **Database engine** (`app/db/database.py`): one process-wide object that
+  owns a pool of database connections. You never open sockets yourself; you ask
+  the engine for a connection and it either reuses a pooled one or opens a new
+  one. `pool_pre_ping` makes it drop connections that died during a PostgreSQL
+  restart.
+- **Session factory** (`SessionLocal` in `app/db/session.py`): a `sessionmaker`
+  bound to the engine. It stamps out Session objects configured the same way
+  every time, so no route invents its own settings.
+- **Database session** (`Session`): a short-lived workspace that tracks the
+  objects you load and the changes you want to save, and wraps them in
+  transactions. Open it, do one unit of work, close it.
+- **FastAPI dependency** (`get_db`): a generator dependency that yields one
+  Session per request and closes it in a `finally` block, so a connection
+  always returns to the pool even when the request raises an exception. In
+  later phases routes will declare `db: Session = Depends(get_db)`.
+- **The full path**: browser/Axios → HTTP request → FastAPI route → `get_db`
+  hands the route a Session → the Session emits SQL through the engine's pool
+  → psycopg 3 converts that SQL and parameters into the PostgreSQL wire
+  protocol over TCP → PostgreSQL executes and returns rows → SQLAlchemy maps
+  rows back to Python objects → FastAPI serialises the response as JSON.
 
-```bash
+At startup the application lifespan runs `SELECT 1` through the engine; if
+PostgreSQL is unreachable the process logs a clear error, including a
+traceback without credential values, and exits instead of serving while broken.
+At shutdown the Redis client is closed and the engine pool is disposed.
+
+---
+
+## 10. Backend and Frontend Execution
+
+Backend (from `backend/`, venv active):
+
+```powershell
 uvicorn app.main:app --reload --host 127.0.0.1 --port 8000
 ```
 
-The interactive API documentation is then available at
-`http://localhost:8000/docs`. Startup performs connectivity checks against
-PostgreSQL and Redis and fails fast with an explicit error if either is
-unreachable.
+API docs: `http://localhost:8000/docs`. Health endpoint:
+`http://localhost:8000/api/health` must return `{"status": "ok"}`.
 
----
+Frontend (from `frontend/`):
 
-## 12. Frontend Execution Commands
-
-From `frontend/`:
-
-```bash
+```powershell
 npm run dev
 ```
 
-The Vite dev server (by default `http://localhost:5173`) serves the home page,
-which displays **Krikbuzz Live**, **Your Real-Time Cricket Match Centre** and
-**System Status: Ready** once the backend health check succeeds. A production
-bundle can be built with `npm run build` and previewed with `npm run preview`.
+The home page at `http://localhost:5173` shows **Krikbuzz Live**, **Your
+Real-Time Cricket Match Centre** and **System Status: Ready** once the backend
+health check succeeds.
 
 ---
 
-## 13. API Health Endpoint Testing
+## 11. Verifying the Connection (PowerShell, step by step)
 
-With the backend running:
+1. Start PostgreSQL:
 
-```bash
-curl http://localhost:8000/api/health
-```
+   ```powershell
+   docker compose up -d postgres
+   ```
 
-Expected response (HTTP 200):
+2. Check running containers:
 
-```json
-{"status": "ok"}
-```
+   ```powershell
+   docker ps
+   ```
 
-Alternatively open `http://localhost:8000/api/health` in a browser, or use the
-Swagger UI at `http://localhost:8000/docs`.
+   `krikbuzz-postgres` must appear with status `(healthy)`.
+
+3. Check PostgreSQL health in detail:
+
+   ```powershell
+   docker inspect krikbuzz-postgres
+   ```
+
+   In the JSON output, `State.Health.Status` must be `healthy`. A one-line
+   equivalent:
+
+   ```powershell
+   docker inspect --format "{{.State.Health.Status}}" krikbuzz-postgres
+   ```
+
+4. Connect to PostgreSQL inside the container:
+
+   ```powershell
+   docker exec -it krikbuzz-postgres psql -U postgres -d krikbuzz
+   ```
+
+5. Verify the server version:
+
+   ```sql
+   SELECT version();
+   ```
+
+6. Verify the SQLAlchemy connection with `SELECT 1` (from `backend/`):
+
+   ```powershell
+   .\.venv\Scripts\python.exe -c "from sqlalchemy import text; from app.db.database import engine; print(engine.connect().execute(text('SELECT 1')).scalar_one())"
+   ```
+
+   Expected output: `1`
+
+7. Verify FastAPI reaches PostgreSQL: start uvicorn (command above) and check
+   that startup completes without the
+   `PostgreSQL is not reachable at startup.` error, then:
+
+   ```powershell
+   Invoke-WebRequest -Uri http://127.0.0.1:8000/api/health -UseBasicParsing
+   ```
+
+8. Run the automated suite (from `backend/`):
+
+   ```powershell
+   .\.venv\Scripts\python.exe -m pytest -v
+   ```
+
+   Five tests must pass, including database and Redis connectivity. The
+   connectivity tests skip with an explanatory message when the local
+   containers are stopped, so the suite never depends on production services.
 
 ---
 
-## 14. Test Execution Commands
+## 12. Connecting pgAdmin 4 (optional)
 
-From `backend/` with the virtual environment active:
+pgAdmin is a desktop UI for PostgreSQL. The application does not require it.
 
-```bash
-python -m pytest -v
-```
-
-What the suite covers:
-
-1. `GET /api/health` returns HTTP 200.
-2. The response JSON is exactly `{"status": "ok"}`.
-3. The application initialises and its startup/shutdown lifespan completes
-   (this exercises the PostgreSQL and Redis startup checks).
-4. PostgreSQL connectivity is verified with `SELECT 1`.
-5. Redis connectivity is verified with `PING`.
-
-**Local test configuration:** the connectivity tests target the local
-docker-compose services on `127.0.0.1` (ports 55432/6390) exactly as during
-development. They never touch production infrastructure. If the local
-PostgreSQL or Redis container is not running, those tests are skipped with an
-explanatory message instead of failing, so the suite remains useful on machines
-without Docker.
+1. Install pgAdmin 4 (bundled with the Windows PostgreSQL installer or from
+   pgadmin.org).
+2. Make sure the container is running and healthy.
+3. Open pgAdmin and set a master password when prompted.
+4. Right-click **Servers → Register → Server**.
+5. **General tab**:
+   - Name: `Krikbuzz Local`
+6. **Connection tab**:
+   - Host name/address: `localhost`
+   - Port: `5432` (or the `POSTGRES_PORT` override you configured)
+   - Maintenance database: `krikbuzz`
+   - Username: `postgres`
+   - Password: the `POSTGRES_PASSWORD` value from the repository-root `.env`
+   - Optionally tick *Save password*.
+7. Click **Save**. The server tree should expand and show the `krikbuzz`
+   database under **Databases**. Expanding it confirms end-to-end connectivity
+   on exactly the same endpoint the FastAPI backend uses.
 
 ---
 
-## 15. Common Setup Errors and Solutions
+## 13. Common Connection Errors and Solutions
 
 | Symptom | Cause | Solution |
 | --- | --- | --- |
-| Backend exits at startup with `PostgreSQL is not reachable at startup.` | Compose services not running, wrong `DATABASE_URL` | Run `docker compose up -d` and wait for `docker compose ps` to report `healthy`; compare `DATABASE_URL` with `docker-compose.yml`. |
-| Backend exits with `Redis is not reachable at startup.` | Redis container stopped or wrong `REDIS_URL` | Start the containers; confirm `REDIS_URL` port matches the compose mapping. |
-| `psycopg.OperationalError: connection refused` | PostgreSQL still initialising or port mismatch | Wait for the health check, verify `127.0.0.1:55432` is the published port. |
-| `RuntimeError` about `redis` / `pydantic_settings` missing | Dependencies not installed into the active venv | Re-run `pip install -r requirements.txt` inside `.venv`. |
-| PowerShell blocks `Activate.ps1` | Execution policy restriction | `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned`, or call `.venv\Scripts\python.exe` directly. |
-| Frontend shows *Backend unreachable* | Backend not running or wrong `VITE_API_BASE_URL` | Start uvicorn; set `VITE_API_BASE_URL` in `frontend/.env` and restart the dev server. |
-| `npm install` fails behind a proxy | Registry unreachable | Configure the corporate npm proxy/registry settings. |
-| `docker compose up` says port already in use | A pre-existing local PostgreSQL/Redis occupies the host ports | The compose file already publishes `127.0.0.1:55432` and `127.0.0.1:6390` to avoid this; if those are taken too, change the host-side mappings (and matching env URLs). |
-| Health tests pass but connectivity tests are skipped | Local containers not running | Start them with `docker compose up -d`; the tests run against them by design. |
+| `docker compose up` fails with `Set POSTGRES_PASSWORD in the repository root .env file` | Root `.env` missing or without a password | `Copy-Item .env.example .env`, then set `POSTGRES_PASSWORD`. |
+| Backend exits with `PostgreSQL is not reachable at startup.` | Container stopped, wrong `DATABASE_URL`/`DB_*` values | Start the container, wait for `healthy`, and align user/password/port with root `.env` and `backend/.env`. |
+| `psycopg.OperationalError: connection refused` | PostgreSQL still initialising or wrong port | Wait for the health check; confirm the published host port (`POSTGRES_PORT` override or default 5432). |
+| `docker compose up` reports port 5432 or 6379 already in use | A native PostgreSQL/Redis or WSL relay occupies the port | Set `POSTGRES_PORT`/`REDIS_PORT` in the root `.env` (e.g. `55432`/`6390`) and use the same port in `backend/.env`. |
+| `password authentication failed for user "postgres"` | Password mismatch between compose and backend settings | Put the identical password in root `.env` (`POSTGRES_PASSWORD`) and `backend/.env` (`DB_PASSWORD` or `DATABASE_URL`). |
+| Container starts but old credentials still apply | The volume was initialised before you changed the user/password | Postgres only creates users on first volume initialisation; run `docker compose down -v`, then `docker compose up -d postgres` to reinitialise (this erases dev data). |
+| Special characters in the password break `DATABASE_URL` | Unescaped `@ : / %` inside the URL | Prefer the `DB_*` parts form (the app encodes components), or percent-encode the password manually. |
+| Docker commands fail with `failed to connect to the docker API` | Docker Desktop is not running | Start Docker Desktop and wait until the engine is ready. |
+| Backend exits with `Redis is not reachable at startup.` | Redis container stopped | `docker compose up -d redis`, then restart uvicorn. |
+| Frontend shows *Backend unreachable* | Backend not running or wrong `VITE_API_BASE_URL` | Start uvicorn and align `frontend/.env`. |
+
+---
+
+## 14. Project Directory Structure
+
+```
+krikbuzz-live/                  (repository root)
+├── backend/
+│   ├── app/
+│   │   ├── __init__.py
+│   │   ├── main.py             FastAPI app factory + lifespan wiring
+│   │   ├── core/
+│   │   │   ├── config.py       Settings incl. database URL construction
+│   │   │   └── logging.py      Logging configuration
+│   │   ├── api/
+│   │   │   └── health.py       GET /api/health router
+│   │   ├── db/
+│   │   │   ├── database.py     Engine, pooling, SELECT 1 probe
+│   │   │   └── session.py      SessionLocal factory + get_db dependency
+│   │   └── services/
+│   │       └── redis_client.py Async Redis connection manager
+│   ├── tests/
+│   │   ├── test_health.py      Health endpoint + lifespan tests
+│   │   └── test_connectivity.py PostgreSQL/Redis connectivity tests
+│   ├── requirements.txt
+│   ├── pytest.ini
+│   ├── .env / .env.example
+│   └── Dockerfile              Ready for later phases
+├── frontend/
+│   ├── src/                    Layout, Home page, Axios service, status hook
+│   ├── index.html
+│   ├── package.json
+│   ├── .env.example
+│   └── Dockerfile              Ready for later phases
+├── docker-compose.yml          PostgreSQL 17 + Redis
+├── .env / .env.example         Compose credentials and port overrides
+├── .gitignore
+└── README.md
+```
+
+| Directory | Responsibility |
+| --- | --- |
+| `backend/app/core` | Cross-cutting configuration: environment settings (including safe database URL construction) and logging. |
+| `backend/app/api` | HTTP surface: routers only, no business rules or SQL. |
+| `backend/app/db` | Engine, connection pooling, session factory and the request-scoped session dependency. |
+| `backend/app/services` | Infrastructure services; currently the async Redis connection manager. |
+| `backend/app/models`, `backend/app/schemas` | Not created yet; they arrive with the domain schema phase (empty packages would violate the project's no-empty-modules rule). |
+| `backend/tests` | Automated tests: API behaviour and local-only infrastructure connectivity. |
+| `frontend/src/components` | Reusable UI building blocks. |
+| `frontend/src/pages` | Route-level screens. |
+| `frontend/src/services` | Outbound HTTP through the shared Axios instance. |
+| `frontend/src/hooks` | Reusable React hooks consuming the service layer. |
 
 ---
 
 ## Phase Boundary (important)
 
-Implemented in Phase 1: application wiring, configuration, database and Redis
-connectivity, health endpoint, frontend shell and home page, local
-infrastructure orchestration, tests and documentation.
+Implemented: application wiring, environment-based configuration, PostgreSQL
+17 in Docker with persistent storage and health checks, SQLAlchemy 2.x
+engine/session/dependency, startup `SELECT 1` verification, Redis connectivity,
+health endpoint, frontend shell and home page, tests and documentation.
 
-Explicitly **not** implemented: authentication, cricket match simulation,
-scoreboard calculations, WebSockets, predictions, fan chat, AI integrations,
-leaderboards, domain database tables/migrations, and the `demo` match. Each of
-these belongs to a later phase.
+Explicitly **not** implemented: authentication, signup/login APIs, JWT, user or
+match or ball database models, cricket simulation, scoreboard, WebSockets,
+predictions, leaderboards, fan chat, AI commentary/moderation, "Ask Match",
+application tables and migrations. Each belongs to a later phase.
