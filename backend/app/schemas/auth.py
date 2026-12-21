@@ -18,8 +18,6 @@ Password whitespace policy (audited requirement):
 
 from pydantic import BaseModel, EmailStr, Field, field_validator
 
-from app.schemas.user import UserPublic
-
 
 def _reject_blank_password(value: str) -> str:
     if not value.strip():
@@ -64,8 +62,22 @@ class LoginRequest(BaseModel):
         return _reject_blank_password(value)
 
 
+class AuthUserResponse(BaseModel):
+    """Safe user object inside auth responses.
+
+    API-boundary contract only: the service layer keeps ``display_name``,
+    and this schema maps it to the agreed public field ``name``. It carries
+    no password material and no database-only attributes.
+    """
+
+    id: int = Field(ge=1)
+    email: EmailStr
+    name: str = Field(min_length=1, max_length=50)
+    role: str = Field(pattern="^(fan|admin)$")
+
+
 class TokenResponse(BaseModel):
     """Agreed auth response shape: {"token": "...", "user": {...}}."""
 
     token: str = Field(min_length=1)
-    user: UserPublic
+    user: AuthUserResponse

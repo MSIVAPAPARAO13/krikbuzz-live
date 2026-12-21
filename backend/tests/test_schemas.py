@@ -14,6 +14,7 @@ from pydantic import ValidationError
 from app.schemas import (
     AskRequest,
     AskResponse,
+    AuthUserResponse,
     BallEvent,
     BallStreamEvent,
     ChatMessageCreate,
@@ -142,18 +143,20 @@ def test_user_response_never_exposes_password_hash():
 
 
 def test_token_response_shape():
-    user = UserPublic(
-        id=7,
-        email="fan@example.com",
-        display_name="Ravi",
-        role="fan",
-        is_active=True,
-        created_at=datetime(2026, 1, 1, tzinfo=timezone.utc),
+    token = TokenResponse(
+        token="jwt-value",
+        user={
+            "id": 7,
+            "email": "fan@example.com",
+            "name": "Ravi",
+            "role": "fan",
+        },
     )
-    token = TokenResponse(token="jwt-value", user=user)
     payload = token.model_dump()
     assert set(payload) == {"token", "user"}
     assert payload["user"]["email"] == "fan@example.com"
+    assert payload["user"]["name"] == "Ravi"
+    assert set(payload["user"]) == {"id", "email", "name", "role"}
 
 
 # ------------------------------------------------------------ match/innings

@@ -9,7 +9,12 @@ buckets); numeric database bucket values are mapped by
 """
 
 from app.schemas.ask import AskRequest, AskResponse
-from app.schemas.auth import LoginRequest, SignupRequest, TokenResponse
+from app.schemas.auth import (
+    AuthUserResponse,
+    LoginRequest,
+    SignupRequest,
+    TokenResponse,
+)
 from app.schemas.ball import (
     BallEvent,
     BallStreamEvent,
@@ -51,6 +56,7 @@ from app.schemas.user import UserPublic, UserRole
 __all__ = [
     "AskRequest",
     "AskResponse",
+    "AuthUserResponse",
     "BallEvent",
     "BallStreamEvent",
     "BatterStatLine",
