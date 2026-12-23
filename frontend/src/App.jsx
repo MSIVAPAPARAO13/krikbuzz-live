@@ -1,14 +1,10 @@
-import { Route, Routes } from "react-router-dom";
-
-import Layout from "./components/Layout.jsx";
-import Home from "./pages/Home.jsx";
+import AppProviders from "./app/providers/AppProviders.jsx";
+import AppRouter from "./app/router.jsx";
 
 export default function App() {
   return (
-    <Routes>
-      <Route element={<Layout />}>
-        <Route path="/" element={<Home />} />
-      </Route>
-    </Routes>
+    <AppProviders>
+      <AppRouter />
+    </AppProviders>
   );
 }

@@ -1,0 +1,8 @@
+User-agent: *
+Allow: /
+Allow: /matches
+Disallow: /login
+Disallow: /signup
+Disallow: /admin
+
+Sitemap: /sitemap.xml

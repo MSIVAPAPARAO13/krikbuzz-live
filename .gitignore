@@ -16,6 +16,8 @@ htmlcov/
 node_modules/
 dist/
 .vite/
+test-results/
+playwright-report/
 
 # Editors and OS
 .vscode/
@@ -23,6 +25,7 @@ dist/
 .DS_Store
 Thumbs.db
 
-# Logs and local artifacts
+# Logs, backups, and local artifacts
 *.log
+*.dump
 npm-debug.log*

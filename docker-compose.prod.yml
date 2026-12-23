@@ -1,0 +1,147 @@
+# Krikbuzz Live — Provider-Neutral Production Stack
+# Usage:
+#   1. Provide strong production secrets via environment variables or env files
+#      (never commit real .env files).
+#   2. Validate rendered config:
+#        docker compose -f docker-compose.prod.yml config -q
+#   3. Run database migrations once before starting web traffic:
+#        docker compose -f docker-compose.prod.yml run --rm backend alembic upgrade head
+#   4. Provision an administrator interactively (never hardcode passwords):
+#        docker compose -f docker-compose.prod.yml run --rm -it backend python create_admin.py --email admin@example.com --name "Match Admin"
+#   5. Terminate TLS (HTTPS/WSS) in front of port 80 (reverse proxy / load balancer)
+#      and pass X-Forwarded-Proto: https; list proxy IPs in TRUSTED_PROXY_IPS.
+
+services:
+  postgres:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-krikbuzz}
+      POSTGRES_USER: ${POSTGRES_USER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD before starting production Postgres}
+    volumes:
+      - krikbuzz_pg_data:/var/lib/postgresql/data
+    networks:
+      - internal
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER:-postgres} -d $${POSTGRES_DB:-krikbuzz}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    command: ["redis-server", "--save", "", "--appendonly", "no"]
+    networks:
+      - internal
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    environment:
+      APP_NAME: ${APP_NAME:-Krikbuzz Live}
+      ENVIRONMENT: production
+      DEBUG: "false"
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      DB_HOST: postgres
+      DB_PORT: "5432"
+      DB_NAME: ${POSTGRES_DB:-krikbuzz}
+      DB_USER: ${POSTGRES_USER:-postgres}
+      DB_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD before starting production Backend}
+      REDIS_URL: redis://redis:6379/0
+      JWT_SECRET_KEY: ${JWT_SECRET_KEY:?Set a 32+ character JWT_SECRET_KEY}
+      JWT_ACCESS_TOKEN_EXPIRE_MINUTES: ${JWT_ACCESS_TOKEN_EXPIRE_MINUTES:-30}
+      AI_PROVIDER: ${AI_PROVIDER:-gemini}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      AI_MODERATION_MODEL: ${AI_MODERATION_MODEL:-gemini-2.5-flash-lite}
+      AI_COMMENTARY_MODEL: ${AI_COMMENTARY_MODEL:-gemini-2.5-flash-lite}
+      AI_ASK_MODEL: ${AI_ASK_MODEL:-gemini-2.5-flash}
+      AI_TIMEOUT_SECONDS: ${AI_TIMEOUT_SECONDS:-5.0}
+      AI_MAX_RETRIES: ${AI_MAX_RETRIES:-2}
+      COMMENTARY_WORKER_CONCURRENCY: ${COMMENTARY_WORKER_CONCURRENCY:-2}
+      COMMENTARY_QUEUE_SIZE: ${COMMENTARY_QUEUE_SIZE:-256}
+      CHAT_RATE_LIMIT_MAX_MESSAGES: ${CHAT_RATE_LIMIT_MAX_MESSAGES:-5}
+      CHAT_RATE_LIMIT_WINDOW_SECONDS: ${CHAT_RATE_LIMIT_WINDOW_SECONDS:-10}
+      ASK_RATE_LIMIT_MAX_REQUESTS: ${ASK_RATE_LIMIT_MAX_REQUESTS:-10}
+      ASK_RATE_LIMIT_WINDOW_SECONDS: ${ASK_RATE_LIMIT_WINDOW_SECONDS:-60}
+      TRUSTED_PROXY_IPS: ${TRUSTED_PROXY_IPS:-[]}
+      CORS_ORIGINS: ${CORS_ORIGINS:?Set explicit CORS_ORIGINS JSON list (never wildcard)}
+    # Single Uvicorn worker preserves one in-process CommentaryWorker and avoids duplicate subscribers.
+    command: ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--workers", "1", "--proxy-headers"]
+    networks:
+      - internal
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/health', timeout=3)"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+      args:
+        VITE_API_BASE_URL: /api
+        VITE_SITE_URL: ${VITE_SITE_URL:-}
+    restart: unless-stopped
+    depends_on:
+      backend:
+        condition: service_healthy
+    ports:
+      - "${FRONTEND_PORT:-80}:80"
+    networks:
+      - internal
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1/index.html >/dev/null 2>&1 || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+
+  # Dedicated demo match simulator worker — NEVER enabled by default in web workers.
+  simulator:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    profiles: ["simulator"]
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    environment:
+      ENVIRONMENT: production
+      DEBUG: "false"
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      DB_HOST: postgres
+      DB_PORT: "5432"
+      DB_NAME: ${POSTGRES_DB:-krikbuzz}
+      DB_USER: ${POSTGRES_USER:-postgres}
+      DB_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD before starting simulator}
+      REDIS_URL: redis://redis:6379/0
+      JWT_SECRET_KEY: ${JWT_SECRET_KEY:?Set a 32+ character JWT_SECRET_KEY}
+    command: ["python", "-m", "app.services.simulator"]
+    networks:
+      - internal
+
+volumes:
+  krikbuzz_pg_data:
+
+networks:
+  internal:
+    driver: bridge

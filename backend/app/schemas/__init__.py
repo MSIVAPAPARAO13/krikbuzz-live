@@ -23,15 +23,22 @@ from app.schemas.ball import (
     WicketSchema,
     WicketType,
 )
-from app.schemas.chat import ChatMessageCreate, ChatMessagePublic
+from app.schemas.chat import ChatHistoryResponse, ChatMessageCreate, ChatMessagePublic
 from app.schemas.common import ORMModel, PaginationMeta
-from app.schemas.innings import InningsPublic, InningsStatus
+from app.schemas.innings import (
+    InningsCreate,
+    InningsListResponse,
+    InningsPublic,
+    InningsStatus,
+)
 from app.schemas.leaderboard import LeaderboardEntry, LeaderboardResponse
 from app.schemas.match import (
+    MatchCreate,
     MatchFormat,
     MatchListResponse,
     MatchPublic,
     MatchStatus,
+    MatchUpdate,
     TossDecision,
 )
 from app.schemas.player import PlayerPublic, PlayerRole
@@ -50,6 +57,12 @@ from app.schemas.scoreboard import (
     InningsScoreboard,
     MatchScoreboard,
 )
+from app.schemas.squad import (
+    SquadMemberCreate,
+    SquadMemberPublic,
+    SquadMemberUpdate,
+    SquadResponse,
+)
 from app.schemas.team import TeamPublic
 from app.schemas.user import UserPublic, UserRole
 
@@ -61,21 +74,26 @@ __all__ = [
     "BallStreamEvent",
     "BatterStatLine",
     "BowlerStatLine",
+    "ChatHistoryResponse",
     "ChatMessageCreate",
     "ChatMessagePublic",
     "ExtrasSchema",
     "ExtrasTotals",
+    "InningsCreate",
+    "InningsListResponse",
     "InningsPublic",
     "InningsScoreboard",
     "InningsStatus",
     "LeaderboardEntry",
     "LeaderboardResponse",
     "LoginRequest",
+    "MatchCreate",
     "MatchFormat",
     "MatchListResponse",
     "MatchPublic",
     "MatchScoreboard",
     "MatchStatus",
+    "MatchUpdate",
     "ORMModel",
     "PaginationMeta",
     "PenaltyEvent",
@@ -86,6 +104,10 @@ __all__ = [
     "PredictionPublic",
     "PredictionStatus",
     "SignupRequest",
+    "SquadMemberCreate",
+    "SquadMemberPublic",
+    "SquadMemberUpdate",
+    "SquadResponse",
     "TeamPublic",
     "TokenResponse",
     "TossDecision",

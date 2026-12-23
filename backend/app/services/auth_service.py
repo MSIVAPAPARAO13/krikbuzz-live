@@ -144,6 +144,34 @@ class AuthService:
             raise InvalidCredentialsError()
         return _safe_result(user)
 
+    def provision_admin(self, email: str, password: str, name: str) -> AuthUserResult:
+        """Operator-only creation of a new admin user; never promotes existing fans."""
+        normalized = _normalize_email(email)
+        if self._repository.email_exists(normalized):
+            raise DuplicateEmailError()
+
+        trimmed_name = name.strip()
+        if not trimmed_name or len(trimmed_name) > 50:
+            raise ValueError("display name must be between 1 and 50 characters")
+        if not password or not password.strip() or len(password) < 8 or len(password) > 128:
+            raise ValueError("password must be between 8 and 128 characters and not blank")
+
+        password_hash = hash_password(password)
+        try:
+            user = self._repository.create(
+                email=normalized,
+                password_hash=password_hash,
+                display_name=trimmed_name,
+                role="admin",
+            )
+            self._session.commit()
+        except IntegrityError as exc:
+            self._session.rollback()
+            if _is_duplicate_email_violation(exc):
+                raise DuplicateEmailError() from exc
+            raise
+        return _safe_result(user)
+
 
 def build_auth_service(session: Session) -> AuthService:
     """Factory used by FastAPI dependency providers."""

@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 
-import api from "../services/api.js";
+import { checkHealth } from "../services/api/healthService.js";
 
 /**
  * Polls the backend health endpoint and reports overall system readiness.
@@ -14,13 +14,9 @@ export default function useSystemStatus() {
 
     const check = async () => {
       try {
-        const response = await api.get("/health");
+        const data = await checkHealth();
         if (!cancelled) {
-          setStatus(
-            response.data && response.data.status === "ok"
-              ? "ready"
-              : "down"
-          );
+          setStatus(data && data.status === "ok" ? "ready" : "down");
         }
       } catch {
         if (!cancelled) setStatus("down");

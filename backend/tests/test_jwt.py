@@ -99,7 +99,8 @@ def test_invalid_tokens_are_rejected():
         "not-a-jwt",
         "",
         "   ",
-        valid[:-1] + ("A" if valid[-1] != "A" else "B"),  # tampered signature
+        # Flip a middle signature char (avoiding trailing base64url pad bits)
+        header + "." + payload + "." + signature[:10] + ("A" if signature[10] != "A" else "B") + signature[11:],  # tampered signature
         header + "." + payload[:-2] + "x" + "." + signature,  # tampered payload
         _forge({"sub": "1", "iat": 1, "exp": 9999999999, "type": "refresh"}),
         _forge({"sub": "1", "iat": 1, "type": "access"}),  # missing exp

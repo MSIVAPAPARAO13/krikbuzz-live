@@ -14,17 +14,22 @@ Database URL handling:
 """
 
 from functools import lru_cache
+from pathlib import Path
 from urllib.parse import quote_plus
 
 from pydantic import SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+_BACKEND_DIR = Path(__file__).resolve().parents[2]
+_ROOT_DIR = _BACKEND_DIR.parent
+_ENV_FILES = (str(_ROOT_DIR / ".env"), str(_BACKEND_DIR / ".env"))
 
 
 class Settings(BaseSettings):
     """Application settings loaded from the environment."""
 
     model_config = SettingsConfigDict(
-        env_file=".env",
+        env_file=_ENV_FILES,
         env_file_encoding="utf-8",
         extra="ignore",
     )
@@ -42,6 +47,25 @@ class Settings(BaseSettings):
 
     # Redis endpoint
     redis_url: str = "redis://localhost:6379/0"
+
+    # AI provider configuration (never log or expose API keys)
+    ai_provider: str = "gemini"
+    gemini_api_key: SecretStr | None = None
+    ai_api_key: SecretStr | None = None
+    ai_moderation_model: str = "gemini-2.5-flash-lite"
+    ai_commentary_model: str = "gemini-2.5-flash-lite"
+    ai_ask_model: str = "gemini-2.5-flash"
+    ai_timeout_seconds: float = 5.0
+    ai_max_retries: int = 2
+
+    # Background commentary worker & rate limiting
+    commentary_worker_concurrency: int = 2
+    commentary_queue_size: int = 256
+    chat_rate_limit_max_messages: int = 5
+    chat_rate_limit_window_seconds: int = 10
+    ask_rate_limit_max_requests: int = 10
+    ask_rate_limit_window_seconds: int = 60
+    trusted_proxy_ips: list[str] = []
 
     # JWT access tokens. The secret is a SecretStr so accidental logging of
     # settings never renders it; no usable secret is ever hardcoded or given
@@ -61,6 +85,16 @@ class Settings(BaseSettings):
     def __repr__(self) -> str:  # pragma: no cover - safety guard for logs
         """Never render raw settings (which contain connection credentials)."""
         return "Settings(<redacted>)"
+
+    def effective_ai_api_key(self) -> str | None:
+        """Return configured AI provider API key without exposing it in logs."""
+        secret = self.gemini_api_key or self.ai_api_key
+        if secret is None:
+            return None
+        val = secret.get_secret_value().strip()
+        if not val or val.startswith("REPLACE_WITH"):
+            return None
+        return val
 
     def effective_database_url(self) -> str:
         """Return the SQLAlchemy URL, preferring component-based settings.
