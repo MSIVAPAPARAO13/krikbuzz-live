@@ -1,6 +1,16 @@
 # Krikbuzz Live
 
-**Krikbuzz Live** is a full-stack, real-time cricket match centre featuring live ball-by-ball scoring, WebSocket streaming with PostgreSQL-backed replay recovery, over-run predictions with live leaderboards, Redis rate-limited & Gemini AI-moderated fan chat, asynchronous AI commentary, grounded "Ask Match" Q&A, and a role-protected admin console.
+**Krikbuzz Live** is a full-stack, real-time cricket match centre featuring live ball-by-ball scoring, WebSocket streaming with PostgreSQL-backed replay recovery, over-run predictions with live leaderboards, Redis rate-limited & Gemini AI-moderated fan chat, asynchronous AI commentary & innings summaries, grounded "Ask Match" Q&A, and a role-protected admin console.
+
+---
+
+## Project Overview
+
+- **What Krikbuzz Live Does**: Delivers authoritative live cricket scoreboards, ball-by-ball commentary and penalty tracking, sequence-safe WebSocket updates with gap replay, fan over-run predictions with live leaderboards, moderated match chat, and natural-language match Q&A.
+- **Problem It Solves**: Live sports applications frequently suffer from score/over drift across clients, missed events during transient mobile network drops, race conditions between ball bowling and prediction submissions, unmoderated chat spam, and LLM hallucinations. Krikbuzz Live keeps **PostgreSQL 17** as the strict source of truth (`SELECT ... FOR UPDATE` row locking and generated cricket columns) while using **Redis Pub/Sub** strictly as a low-latency ephemeral fan-out transport with deterministic PostgreSQL replay (`/ws?matchId=<code>&since=<seq>`).
+- **Primary Users**:
+  - **Fans (`role="fan"`)**: Discover live/scheduled/completed matches, follow live scorecards and ball-by-ball streams, submit over-run predictions before an over begins, track live leaderboard rankings, chat in real time, and ask statistical questions about the match.
+  - **Administrators (`role="admin"`)**: Create and edit matches, register teams and players, manage match squads/captains/keepers, start innings, and trigger live deliveries via the admin console (`/admin`). Admin privileges are strictly enforced server-side against PostgreSQL and never granted through public signup.
 
 ---
 
@@ -8,8 +18,29 @@
 
 - **Backend**: FastAPI, Python 3.12, SQLAlchemy 2.x (`psycopg` 3), Alembic (`k2_phase2_initial`), Argon2id passwords, HS256 JWT authentication, Google Gemini (`ai_provider.py`).
 - **Database & Messaging**: PostgreSQL 17 (authoritative store with `SELECT FOR UPDATE` sequence allocation, advisory locks, stored generated cricket columns, and integrity triggers) + Redis 7 (Pub/Sub fanout and atomic Lua sliding-window rate limiting).
-- **Frontend**: React 18, Vite, React Router v6, Bootstrap 5 (no Tailwind CSS), Axios, React Helmet Async, native WebSocket client (`MatchWebSocketClient`).
-- **Deployment & CI**: `docker-compose.yml` (local infra), `docker-compose.prod.yml` (production stack with `frontend/nginx.conf`), `.github/workflows/ci.yml`.
+- **Frontend**: React 18, Vite, React Router v6, Bootstrap 5 (no Tailwind CSS), Axios, React Helmet Async, native WebSocket client (`MatchWebSocketClient`), SPA routing (`frontend/vercel.json`).
+- **Deployment & CI**: `docker-compose.yml` (local infra), `docker-compose.prod.yml` (production stack with `frontend/nginx.conf`), `.github/workflows/ci.yml`, plus cloud deployment split across Vercel (frontend), Render (backend), Neon (PostgreSQL), and Upstash (Redis).
+
+---
+
+## Feature Implementation Status
+
+| Feature | Description | Implementation Status |
+| --- | --- | --- |
+| **Authentication and RBAC** | Argon2id password hashing, HS256 JWT tokens, public fan signup, uniform `401` login failures, DB-backed `fan` vs. `admin` role guards, and CLI admin provisioning (`create_admin.py`). | **Completed & Verified** (backend pytest + Vitest + live login/401 check on Render) |
+| **Live Match Scoreboard** | Authoritative batting/bowling scorecards, extras breakdown, cricket `O.B` overs notation, and retired-hurt vs. retired-out handling computed from committed `balls`. | **Completed & Verified** (backend pytest + Vitest + Playwright E2E) |
+| **Ball-by-Ball Updates** | Monotonic per-match `sequence_no` allocation under match-row locking, chronological deliveries & standalone penalties, and REST history (`GET /balls?since=`). | **Completed & Verified** (backend pytest + Vitest + Playwright E2E) |
+| **WebSocket Streaming & Reconnect Replay** | Single-serialize Redis Pub/Sub fan-out (`_PreparedPayload`), `/ws?matchId=...&since=...` PostgreSQL gap replay, heartbeat ping/pong, and slow-consumer eviction. | **Completed & Verified** (`50` concurrent WS clients benchmarked at `p99=19.21ms`, `0` missing/duplicates) |
+| **Over Predictions** | Fan run-bucket predictions (`0-5`, `6-10`, `11+`), match-row lock preventing post-start bets, reload hydration (`GET /predictions`), `409` conflict recovery, and automatic `10/3/0` over settlement. | **Completed & Verified** (backend concurrency tests + Vitest + Playwright reload check) |
+| **Leaderboard** | Competition-ranked (`RANK()`) per-match fan points, exact/adjacent hit counts, and real-time `leaderboard_update` WebSocket pushes. | **Completed & Verified** (backend pytest + Vitest) |
+| **Fan Chat and Moderation** | Fan-only `POST /chat` protected by distributed Redis Lua rate limiting (`5/10s`, `429`) and fail-closed Gemini pre-persistence moderation (`422` / `503`). | **Completed & Verified** (backend pytest + Vitest + live Playwright E2E) |
+| **AI Commentary** | Non-blocking background `CommentaryWorker` consuming a bounded Redis queue, generating delivery commentary via Gemini, persisting to `balls.commentary`, and streaming `ai_commentary` events. | **Completed & Verified** (backend pytest + Vitest; depends on live `GEMINI_API_KEY` at runtime) |
+| **AI Innings Summary** | Triggers asynchronously when an innings transitions to `completed`, generating 3 grounded scoreboard highlights via `ai_innings_summary` WebSocket frames without blocking scoring. | **Completed & Verified** (backend pytest + Vitest) |
+| **Ask Match AI** | Natural-language Q&A (`POST /ask`) with typo-tolerant intent routing strictly to allowlisted read-only SQLAlchemy queries (no LLM-generated SQL) + Redis per-user/IP rate limit (`10/60s`). | **Completed & Verified** (backend pytest + Vitest + live Playwright E2E) |
+| **Admin Dashboard** | Role-protected `/admin` console displaying match counts by status, quick navigation, and active match creation (`POST /api/admin/matches`). | **Completed & Verified** (backend API tests + Vitest + Playwright mocked admin checks) |
+| **Match and Squad Management** | Team creation, player registration, match metadata/toss/winner editing (`PATCH`), 22-player squad role/captain/keeper assignment, innings creation, and single-ball simulation. | **Completed & Verified** (backend API tests + Vitest + Playwright mocked admin checks) |
+| **Continuous Demo Simulator** | Standalone `python -m app.services.simulator` worker protected by PostgreSQL `pg_try_advisory_lock` per match, `SIGTERM` lock cleanup, and optional `--max-deliveries`. | **Implemented & Tested Locally** (requires an always-on worker process; not running as a separate service on Render free web tier) |
+| **Production Deployment** | Vercel (`frontend/` with `vercel.json` SPA rewrites) + Render (`backend/`) + Neon PostgreSQL (`k2_phase2_initial` applied, 11 tables + 3 triggers) + Upstash Redis. | **Partially Deployed / Pending Final Cloud Config** (Neon migrated & Render `/api/health` + `/api/matches` return `200`; Vercel preview currently SSO-protected and awaiting public access + `vercel.json` redeploy; Neon tables currently empty until seeded) |
 
 ---
 
@@ -79,12 +110,17 @@ Because `/api/auth/signup` intentionally forbids privilege escalation, administr
    cd backend
    .\.venv\Scripts\python.exe create_admin.py --email admin@example.com --name "Match Admin"
    ```
-   *(Replace `admin@example.com` if already provisioned; `create_admin.py` refuses duplicates and never promotes an existing fan account.)*
+   *(Example only — `admin@example.com` is a placeholder; replace it with your chosen admin email. `create_admin.py` refuses duplicate emails and never promotes an existing fan account.)*
 2. Open `/login` (e.g. `http://localhost:5174/login`).
 3. Log in with the provisioned admin email and the password you entered at the prompt.
 4. Click **Admin** in the top navigation bar (or visit `/admin`) to manage matches, squads, innings, and live simulation.
 
-*(Local Dev Setup Note: If you created the sample local administrator during development setup, log in at `/login` using that provisioned `@example.com` email and password. Never hardcode or reuse development credentials in staging or production—always provision fresh credentials and rotate secrets before deploying.)*
+### Test Account Summary (Examples Only)
+
+- **No hardcoded or shared production credentials exist in the repository.**
+- **Fan test account**: Create on demand via `POST /api/auth/signup` or `/signup` using a standard email domain (for example, `fan1@example.com` with an 8+ character password).
+- **Admin test account**: Provision locally or against your target environment via `python create_admin.py --email admin@example.com --name "Match Admin"` (example email only; password is entered interactively via hidden prompt).
+- Always rotate secrets (`JWT_SECRET_KEY`, `GEMINI_API_KEY`, database passwords, Redis tokens) and provision fresh credentials for staging/production.
 
 ---
 
@@ -157,6 +193,15 @@ All require `Authorization: Bearer <token>` whose user row in PostgreSQL has `ro
 
 ## Quick Start (Local Development)
 
+### Environment Configuration & `.env.example` Files
+
+Three template files define the required configuration keys without real secrets:
+- [.env.example](.env.example): Root Docker Compose variables (`POSTGRES_PASSWORD`, optional `POSTGRES_PORT`, `REDIS_PORT`).
+- [backend/.env.example](backend/.env.example): Backend settings (`DATABASE_URL` or `DB_HOST`/`DB_PORT`/`DB_NAME`/`DB_USER`/`DB_PASSWORD`, `REDIS_URL`, `JWT_SECRET_KEY`, `GEMINI_API_KEY`, rate limits, `CORS_ORIGINS`, `TRUSTED_PROXY_IPS`).
+- [frontend/.env.example](frontend/.env.example): Vite build-time public variables (`VITE_API_BASE_URL`, `VITE_SITE_URL`). Never place `GEMINI_API_KEY`, `JWT_SECRET_KEY`, database passwords, or Redis tokens into `VITE_*` variables because Vite embeds them into client-side JavaScript.
+
+> **Secret Hygiene Warning**: Never commit real `.env`, `backend/.env`, `frontend/.env` files, API keys, passwords, JWT signing secrets, or database connection URLs to Git. All `.env` files are excluded via [.gitignore](.gitignore) and enforced by [.github/workflows/ci.yml](.github/workflows/ci.yml).
+
 1. **Copy environment templates** (never commit real `.env` files):
    ```powershell
    Copy-Item .env.example .env
@@ -201,11 +246,69 @@ See [docs/LOCAL_DEVELOPMENT.md](docs/LOCAL_DEVELOPMENT.md) for Windows loopback 
 
 ---
 
+## Testing Instructions & Verified Results
+
+Backend tests create and tear down disposable PostgreSQL databases (`krikbuzz_*_test`) so development data is never modified; frontend unit tests run with Vitest + Testing Library; browser end-to-end tests use Playwright (`frontend/e2e/krikbuzz.spec.js`).
+
+### Commands
+
+```powershell
+# 1. Backend tests & schema parity check (requires PostgreSQL 17 & Redis 7 running)
+cd backend
+.\.venv\Scripts\pytest.exe -q
+.\.venv\Scripts\alembic.exe check
+
+# 2. Frontend unit tests & production Vite bundle
+cd frontend
+npm test
+npm run build
+
+# 3. Full-stack Playwright E2E (start backend & Vite first, matching PLAYWRIGHT_BASE_URL)
+cd frontend
+$env:PLAYWRIGHT_BASE_URL="http://localhost:5174"
+npx playwright test --reporter=list
+```
+
+### Observed Local Verification Results
+
+- **Backend (`pytest -q`, disposable test DBs)**: `260 passed` (`0` failed, `0` skipped) across unit, scoring, real-time WebSocket, prediction, chat, moderation, commentary, Ask Match, security, and Alembic migration integration suites, followed by `alembic check` (`No new upgrade operations detected.`).
+- **WebSocket Load Benchmark (`test_ws_50_simultaneous_clients_latency_and_reconnect_replay`)**: `50` simultaneous WebSocket clients, `500/500` deliveries received (`0` missing, `0` duplicates), `p50 = 10.01 ms`, `p95 = 16.18 ms`, `p99 = 19.21 ms`, `max = 20.52 ms`, plus 15-client simultaneous reconnect replay verified.
+- **Frontend Unit Tests (`npm test`)**: `11` test files, `62` tests passed (Vitest).
+- **Frontend Production Build (`npm run build`)**: Passed (`vite build`, `2374` modules transformed).
+- **Playwright E2E (`npx playwright test`)**: `2` specs passed (live full-stack fan flow against FastAPI + PostgreSQL + Redis + Gemini, plus deterministic mocked admin console & responsive layout audit).
+
+---
+
+## AI Usage Log
+
+Krikbuzz Live integrates Google Gemini strictly on the **backend** (`backend/app/services/ai_provider.py`, `GeminiAIProvider`). The `GEMINI_API_KEY` environment variable is read exclusively by FastAPI settings and is **never** passed to or exposed in the React frontend.
+
+| AI Capability | Implementation & Architectural Flow | Grounding, Safeguards & Limitations |
+| --- | --- | --- |
+| **Chat Moderation** | Synchronous pre-persistence check inside `ChatService` (`AI_MODERATION_MODEL`, default `gemini-2.5-flash-lite`) before inserting into `chat_messages`. | Runs after atomic Redis Lua rate limiting (`5 msg / 10s`). Fails closed: unsafe content returns HTTP `422`; missing key, disabled provider, or upstream outage returns HTTP `503` without persisting or broadcasting. |
+| **Ball-by-Ball AI Commentary** | Asynchronous `CommentaryWorker` (`COMMENTARY_WORKER_CONCURRENCY=2`) consumes a bounded Redis queue (`COMMENTARY_QUEUE_SIZE=256`) enqueued strictly *after* PostgreSQL commits a delivery. | Loads grounded player, team, ball, and innings facts from PostgreSQL, retries boundedly (`AI_MAX_RETRIES`), saves `balls.commentary`, and broadcasts `ai_commentary`. Scoring commits and live WebSockets never wait on Gemini; standalone penalties are skipped. |
+| **AI Innings Summary** | Enqueued asynchronously when `ScoringService` commits an innings transition to `completed`, generating 3 bullet highlights via `AICommentaryService.generate_innings_summary`. | Grounded solely in committed innings totals, extras, and top batter/bowler figures from `BallRepository` aggregates; published as `ai_innings_summary` WebSocket event. |
+| **Ask Match AI Assistant** | Public/authenticated endpoint `POST /api/matches/{external_code}/ask` (`AI_ASK_MODEL`, default `gemini-2.5-flash`) protected by distributed Redis rate limiting (`10 req / 60s` per user/IP). | **Zero LLM-generated SQL**: typo-tolerant intent classification maps supported questions exclusively to allowlisted read-only SQLAlchemy queries (scores, batters, bowlers, boundaries, run rates, recent deliveries, innings summary, result). Unsupported/out-of-scope questions are refused cleanly without inventing stats; if `GEMINI_API_KEY` is unavailable, deterministic grounded text fallback still answers from PostgreSQL facts or returns `503` on provider timeout. |
+
+---
+
+## Deployment Status
+
+| Component | Target Platform | Current Verified Status & Constraints |
+| --- | --- | --- |
+| **Frontend (React + Vite)** | **Vercel** | Production Vite bundle builds cleanly and [frontend/vercel.json](frontend/vercel.json) defines SPA rewrites excluding `/api`, `/ws`, and `/assets`. **Deployment check notes**: Ensure Vercel Root Directory is `frontend`, `VITE_API_BASE_URL` points to your Render `/api` URL, and Vercel Authentication/Deployment Protection is disabled for public fan traffic before final smoke tests. |
+| **Backend (FastAPI + Uvicorn)** | **Render** | Live service responds `200 OK` on `/api/health` and `200 OK` on `/api/matches?limit=20&offset=0`. **Free-tier limitations**: Free Render web instances can experience cold-start spin-up delays after idle periods; production deployments run `--workers 1` so the in-process `CommentaryWorker` avoids duplicate Redis queue consumers, and `CORS_ORIGINS` must explicitly list every active Vercel domain. |
+| **Database (PostgreSQL 17)** | **Neon** | Schema initialized cleanly to `k2_phase2_initial` (`alembic check` passes with 11 tables and 3 triggers in `neondb`). Application tables start intentionally empty until matches are created via `/admin` or `seed_demo.py`. |
+| **Cache / PubSub / Rate Limiting** | **Upstash Redis** | Configured via `REDIS_URL`. Supports distributed Pub/Sub fan-out and atomic Lua chat/Ask Match rate limiting (`503` fail-closed when Redis is unreachable). Continuous automated scoring (`python -m app.services.simulator`) requires a separate always-on background worker and is not bundled into the Render web process. |
+
+---
+
 ## Documentation Index
 
 | Document | Contents |
 | --- | --- |
-| [ARCHITECTURE.md](docs/ARCHITECTURE.md) | Layered system architecture, real-time flow, and 100,000-fan scaling analysis |
+| [ARCHITECTURE.md](ARCHITECTURE.md) | Root architecture overview linking to detailed system & scaling docs |
+| [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | Layered system architecture, data flow, cloud topology, and 100,000-fan scaling analysis |
 | [DATABASE.md](docs/DATABASE.md) | PostgreSQL 17 schema, 10 tables, cricket constraints, and soft-delete rules |
 | [API_REFERENCE.md](docs/API_REFERENCE.md) | Detailed REST & WebSocket endpoint reference |
 | [AUTHENTICATION_AND_SECURITY.md](docs/AUTHENTICATION_AND_SECURITY.md) | Argon2id, JWT, RBAC, `create_admin.py`, rate limiting, headers, `sessionStorage` trade-off, secret rotation |

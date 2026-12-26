@@ -57,11 +57,28 @@ The backend (`backend/app/`) enforces strict separation of concerns:
 
 The frontend (`frontend/src/`) uses React 18, React Router v6, Bootstrap 5 (no Tailwind CSS), Axios (`services/api.js`), React Context (`AuthContext.jsx`), and a bounded WebSocket hook (`useMatchWebSocket.js`) tracking `lastSequenceRef` per match for deduplicated reconnect replay.
 
+## End-to-End Data Flow Across Services
+
+1. **Initial Load & Match Discovery**: Browser loads React SPA (`frontend/`) -> `GET /api/matches` / `GET /api/matches/{external_code}/scoreboard` / `GET /api/matches/{external_code}/balls` / `GET /api/matches/{external_code}/chat` -> FastAPI executes read queries against PostgreSQL -> returns DTOs.
+2. **Scoring & Real-Time Broadcast**: Scorer/Admin (`POST /simulate`) or `simulator` worker calls `ScoringService` -> locks `matches` row (`SELECT ... FOR UPDATE`), allocates monotonic `sequence_no`, writes `balls`, settles completed overs, commits PostgreSQL -> publishes pre-serialized JSON to Redis Pub/Sub (`krikbuzz:match:{external_code}:balls`) -> `RealtimeHub` fans out over `/ws` to subscribed browsers (`p99 = 19.21 ms` across 50 verified concurrent WS clients) -> reconnects recover missed balls from PostgreSQL (`?since={seq}`).
+3. **Predictions**: Authenticated fan `POST /api/matches/{external_code}/predictions` locks the same `matches` row to reject already-started overs (`422`) and duplicates (`409`); `GET /predictions` restores locked state on browser refresh.
+4. **AI Pipelines (Backend-Only Gemini)**:
+   - **Moderation**: `POST /chat` checks Redis Lua rate limit -> synchronous Gemini moderation (`422` block / `503` fail-closed) -> PostgreSQL commit -> Redis Pub/Sub `chat_message`.
+   - **Commentary & Innings Summary**: Post-commit Redis queue triggers `CommentaryWorker` asynchronously -> PostgreSQL grounded context -> Gemini -> `balls.commentary` + `ai_commentary` / 3-highlight `ai_innings_summary` WebSocket broadcast.
+   - **Ask Match**: `POST /ask` checks Redis rate limit -> allowlisted SQLAlchemy queries (no LLM SQL generation) -> Gemini grounded synthesis (or deterministic DB text fallback).
+
+## Cloud Deployment Architecture (Vercel + Render + Neon + Upstash)
+
+- **Vercel (Frontend)**: Hosts the static Vite SPA (`Root Directory: frontend`) with [frontend/vercel.json](../frontend/vercel.json) SPA rewrites excluding `/api`, `/ws`, and `/assets`. Communicates with Render over HTTPS/WSS via build-time `VITE_API_BASE_URL`.
+- **Render (Backend Web Service)**: Runs FastAPI + Uvicorn (`--workers 1` so one in-process `CommentaryWorker` avoids duplicated Redis queue consumption), enforcing `CORS_ORIGINS` strictly for deployed frontend origins. Render free tier may exhibit cold starts after inactivity and does not run a separate always-on `simulator` worker daemon.
+- **Neon (PostgreSQL 17)**: Authoritative relational database (`neondb`, `public` schema, Alembic revision `k2_phase2_initial`) accessed via `psycopg` 3 over SSL (`sslmode=require`).
+- **Upstash (Redis)**: Managed serverless Redis handling ephemeral Pub/Sub fan-out and atomic Lua sliding-window rate limiters for chat and Ask Match.
+
 ---
 
 ## 100,000-Fan Scaling Analysis ("What Breaks First at 100,000 Concurrent Fans?")
 
-> **Note:** Automated testing verified **50 simultaneous WebSocket connections** against a live Uvicorn + Redis + PostgreSQL instance in `backend/tests/test_batch3_realtime.py`. The capacity engineering analysis below evaluates architectural limits at **100,000 concurrent fans** analytically rather than claiming an executed 100k-connection load test.
+> **Verified vs. Analytical Boundary:** Automated testing verified **50 simultaneous WebSocket connections** against a live Uvicorn + Redis + PostgreSQL instance in `backend/tests/test_batch3_realtime.py` (`500/500` events, `p99 = 19.21 ms`). **100,000 concurrent fans were not load-tested**; the capacity analysis below evaluates architectural bottlenecks analytically.
 
 ### What Breaks First (Ranked by Likely Failure Order)
 
