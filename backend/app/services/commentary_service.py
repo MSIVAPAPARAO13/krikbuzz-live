@@ -30,9 +30,11 @@ from typing import Any, Awaitable, Callable, Optional
 import redis
 import redis.asyncio as aioredis
 from fastapi.concurrency import run_in_threadpool
+from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.core.config import Settings, get_settings
+from app.models import Ball
 from app.repositories import (
     BallRepository,
     InningsRepository,
@@ -83,6 +85,13 @@ _COMMENTARY_SYSTEM_INSTRUCTION = (
     "delivery facts. Never invent player names, runs, extras, wickets, or events."
 )
 
+_INNINGS_SUMMARY_SYSTEM_INSTRUCTION = (
+    "You are an accurate cricket analyst summarizing a completed innings. "
+    "Return EXACTLY 3 short bullet highlights separated by newlines, using ONLY "
+    "the provided factual scoreboard numbers and player names. Never invent "
+    "any player, run total, wicket, or event not present in the facts."
+)
+
 
 class SyncCommentaryEnqueuer:
     """Thread-safe, connection-pooled Redis enqueuer for committed deliveries."""
@@ -122,12 +131,35 @@ class SyncCommentaryEnqueuer:
         dedup_key = f"{self._dedup_prefix}:{match_id}:{sequence_no}"
         job_json = json.dumps(
             {
+                "kind": "delivery",
                 "match_id": match_id,
                 "external_code": external_code,
                 "sequence_no": sequence_no,
             },
             separators=(",", ":"),
         )
+        return self._enqueue_payload(dedup_key, job_json, external_code, f"seq={sequence_no}")
+
+    def enqueue_innings_summary(
+        self, match_id: int, external_code: str, innings_id: int, innings_no: int
+    ) -> bool:
+        """Enqueue an async AI innings summary job after innings completion; never raises."""
+        dedup_key = f"{self._dedup_prefix}:summary:{match_id}:{innings_id}"
+        job_json = json.dumps(
+            {
+                "kind": "innings_summary",
+                "match_id": match_id,
+                "external_code": external_code,
+                "innings_id": innings_id,
+                "innings_no": innings_no,
+            },
+            separators=(",", ":"),
+        )
+        return self._enqueue_payload(dedup_key, job_json, external_code, f"innings={innings_no}")
+
+    def _enqueue_payload(
+        self, dedup_key: str, job_json: str, external_code: str, label: str
+    ) -> bool:
         try:
             res = int(
                 self._get_client().eval(
@@ -142,18 +174,18 @@ class SyncCommentaryEnqueuer:
             )
             if res == -1:
                 logger.warning(
-                    "Commentary queue full (limit=%d); dropping seq=%d for match '%s'.",
+                    "Commentary queue full (limit=%d); dropping %s for match '%s'.",
                     self._max_queue_size,
-                    sequence_no,
+                    label,
                     external_code,
                 )
                 return False
             return res == 1
         except Exception as exc:
             logger.warning(
-                "Failed to enqueue commentary job for match '%s' seq=%d (%s).",
+                "Failed to enqueue commentary job for match '%s' %s (%s).",
                 external_code,
-                sequence_no,
+                label,
                 type(exc).__name__,
             )
             return False
@@ -257,6 +289,105 @@ def load_grounded_delivery_context(
     }
 
 
+def load_grounded_innings_summary_context(
+    session: Session, match_id: int, innings_id: int
+) -> dict[str, Any] | None:
+    """Load factual completed-innings summary context from PostgreSQL."""
+    match = MatchRepository(session).get_by_id(match_id)
+    if match is None:
+        return None
+    innings = InningsRepository(session).get_by_id_and_match(innings_id, match_id)
+    if innings is None:
+        return None
+
+    teams = {
+        t.id: t.name
+        for t in TeamRepository(session).get_by_ids(
+            [innings.batting_team_id, innings.bowling_team_id]
+        )
+    }
+    ball_repo = BallRepository(session)
+    agg = ball_repo.innings_aggregate(innings.id)
+    batter_rows = ball_repo.batter_stats(innings.id)
+    bowler_rows = ball_repo.bowler_stats(innings.id)
+    player_ids = list(
+        {
+            *(int(row["player_id"]) for row in batter_rows),
+            *(int(row["player_id"]) for row in bowler_rows),
+        }
+    )
+    players = (
+        {p.id: p.name for p in PlayerRepository(session).get_by_ids(player_ids)}
+        if player_ids
+        else {}
+    )
+    legal_balls = int(agg["legal_balls"])
+    runs = int(agg["runs"])
+    wickets = int(agg["wickets"])
+    run_rate = round((runs * 6.0) / legal_balls, 2) if legal_balls > 0 else 0.0
+
+    top_batters = sorted(
+        batter_rows,
+        key=lambda r: (-int(r["runs"]), int(r["balls_faced"]), int(r["player_id"])),
+    )[:3]
+    top_bowlers = sorted(
+        bowler_rows,
+        key=lambda r: (int(r["runs_conceded"]), -int(r["balls"]), int(r["player_id"])),
+    )[:3]
+
+    return {
+        "match_code": match.external_code,
+        "format": match.format,
+        "venue": match.venue,
+        "innings": innings.innings_no,
+        "target_runs": innings.target_runs,
+        "batting_team": teams.get(innings.batting_team_id, "Batting Team"),
+        "bowling_team": teams.get(innings.bowling_team_id, "Bowling Team"),
+        "score": {
+            "runs": runs,
+            "wickets": wickets,
+            "overs": overs_display(legal_balls),
+            "run_rate": run_rate,
+        },
+        "top_batters": [
+            {
+                "name": players.get(int(row["player_id"]), f"Player #{row['player_id']}"),
+                "runs": int(row["runs"]),
+                "balls_faced": int(row["balls_faced"]),
+                "is_out": bool(row["is_out"]),
+            }
+            for row in top_batters
+        ],
+        "top_bowlers": [
+            {
+                "name": players.get(int(row["player_id"]), f"Player #{row['player_id']}"),
+                "balls": int(row["balls"]),
+                "runs_conceded": int(row["runs_conceded"]),
+                "overs": overs_display(int(row["balls"])),
+            }
+            for row in top_bowlers
+        ],
+    }
+
+
+def _parse_summary_highlights(raw_text: str) -> list[str]:
+    """Parse AI response into at most 3 non-empty factual bullet strings."""
+    lines: list[str] = []
+    for raw_line in raw_text.splitlines():
+        cleaned = raw_line.strip()
+        if not cleaned:
+            continue
+        cleaned = cleaned.lstrip("-*•").strip()
+        if len(cleaned) >= 3 and cleaned[0].isdigit() and cleaned[1] in {".", ")"}:
+            cleaned = cleaned[2:].strip()
+        cleaned = " ".join(cleaned.split()).strip()
+        if cleaned:
+            lines.append(cleaned)
+        if len(lines) >= 3:
+            break
+    return lines
+
+
 class AICommentaryService:
     """Generates short cricket commentary from grounded delivery context."""
 
@@ -284,6 +415,23 @@ class AICommentaryService:
         if not cleaned:
             raise ServiceUnavailableError("empty commentary generated")
         return cleaned
+
+    async def generate_innings_summary(self, context: dict[str, Any]) -> list[str]:
+        """Generate 3 grounded highlights for a completed innings."""
+        prompt = (
+            "Provide 3 concise factual highlights summarizing this completed innings:\n"
+            f"{json.dumps(context, separators=(',', ':'))}"
+        )
+        text = await self._provider.generate_text(
+            model=self._settings.ai_commentary_model,
+            system_instruction=_INNINGS_SUMMARY_SYSTEM_INSTRUCTION,
+            prompt=prompt,
+            timeout_seconds=self._settings.ai_timeout_seconds,
+        )
+        highlights = _parse_summary_highlights(text)
+        if not highlights:
+            raise ServiceUnavailableError("empty innings summary generated")
+        return highlights[:3]
 
 
 class CommentaryWorker:
@@ -362,6 +510,15 @@ class CommentaryWorker:
         finally:
             session.close()
 
+    def _load_innings_context_sync(
+        self, match_id: int, innings_id: int
+    ) -> dict[str, Any] | None:
+        session = self._session_factory()
+        try:
+            return load_grounded_innings_summary_context(session, match_id, innings_id)
+        finally:
+            session.close()
+
     def _save_commentary_sync(
         self, match_id: int, sequence_no: int, text: str
     ) -> None:
@@ -388,7 +545,10 @@ class CommentaryWorker:
             session.close()
 
     async def process_job(self, job: dict[str, Any]) -> bool:
-        """Process one commentary job with bounded retries and backoff."""
+        """Process one delivery commentary or innings summary job with bounded retries."""
+        if job.get("kind") == "innings_summary":
+            return await self._process_innings_summary_job(job)
+
         match_id = int(job["match_id"])
         external_code = str(job["external_code"])
         sequence_no = int(job["sequence_no"])
@@ -445,6 +605,69 @@ class CommentaryWorker:
                 "Failed to publish ai_commentary for match '%s' seq=%d (%s).",
                 external_code,
                 sequence_no,
+                type(exc).__name__,
+            )
+        return True
+
+    async def _process_innings_summary_job(self, job: dict[str, Any]) -> bool:
+        """Process one innings-completion highlight job with bounded retries."""
+        match_id = int(job["match_id"])
+        external_code = str(job["external_code"])
+        innings_id = int(job["innings_id"])
+        innings_no = int(job.get("innings_no", 1))
+
+        context = await run_in_threadpool(
+            self._load_innings_context_sync, match_id, innings_id
+        )
+        if context is None:
+            return False
+
+        max_attempts = max(1, int(self._settings.ai_max_retries) + 1)
+        last_exc: Exception | None = None
+        highlights: list[str] | None = None
+        for attempt in range(max_attempts):
+            try:
+                highlights = await self._commentary.generate_innings_summary(context)
+                break
+            except Exception as exc:
+                last_exc = exc
+                if attempt + 1 < max_attempts and not self._stop_event.is_set():
+                    delay = self._retry_base_delay * (2**attempt)
+                    try:
+                        await asyncio.wait_for(
+                            self._stop_event.wait(), timeout=delay
+                        )
+                        return False
+                    except asyncio.TimeoutError:
+                        pass
+
+        if highlights is None:
+            logger.warning(
+                "AI innings summary failed after %d attempts for match '%s' innings=%d (%s).",
+                max_attempts,
+                external_code,
+                innings_no,
+                type(last_exc).__name__ if last_exc else "UnknownError",
+            )
+            return False
+
+        payload = {
+            "type": "ai_innings_summary",
+            "match_id": external_code,
+            "innings": context["innings"],
+            "batting_team": context["batting_team"],
+            "bowling_team": context["bowling_team"],
+            "score": context["score"],
+            "highlights": highlights,
+            "created_at": datetime.now(timezone.utc).isoformat(),
+        }
+        try:
+            await self._publisher(external_code, payload)
+        except Exception as exc:
+            logger.warning(
+                "Failed to publish ai_innings_summary for match '%s' innings=%d (%s).",
+                external_code,
+                innings_no,
                 type(exc).__name__,
             )
         return True

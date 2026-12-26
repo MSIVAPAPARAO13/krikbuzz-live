@@ -15,6 +15,7 @@ export function useMatchWebSocket({
   onBall,
   onChatMessage,
   onCommentary,
+  onInningsSummary,
   onPredictionSettled,
   onLeaderboardUpdate,
   onServerStatus,
@@ -27,6 +28,7 @@ export function useMatchWebSocket({
     onBall,
     onChatMessage,
     onCommentary,
+    onInningsSummary,
     onPredictionSettled,
     onLeaderboardUpdate,
     onServerStatus,
@@ -35,6 +37,7 @@ export function useMatchWebSocket({
     onBall,
     onChatMessage,
     onCommentary,
+    onInningsSummary,
     onPredictionSettled,
     onLeaderboardUpdate,
     onServerStatus,
@@ -68,6 +71,9 @@ export function useMatchWebSocket({
       },
       onCommentary: (payload) => {
         if (active) handlersRef.current.onCommentary?.(payload);
+      },
+      onInningsSummary: (payload) => {
+        if (active) handlersRef.current.onInningsSummary?.(payload);
       },
       onPredictionSettled: (payload) => {
         if (active) handlersRef.current.onPredictionSettled?.(payload);

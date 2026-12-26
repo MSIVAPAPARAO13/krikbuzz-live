@@ -502,4 +502,57 @@ describe("Batch 6G + 6H — Fan Chat, AI Commentary & Ask Match", () => {
     });
     expect(input).toHaveValue("Current run rate?");
   });
+
+  it("attaches live ai_commentary onto matching delivery row and renders 3-highlight ai_innings_summary", async () => {
+    vi.spyOn(chatService, "getChatHistory").mockResolvedValueOnce({
+      messages: [],
+      meta: { page: 1, page_size: 50, total: 0 },
+    });
+
+    renderMatchCentre();
+    const ballSection = await screen.findByRole("region", {
+      name: /Ball-by-Ball Commentary & Events/i,
+    });
+
+    const ws = FakeWebSocket.instances[0];
+    expect(ws).toBeTruthy();
+
+    act(() => {
+      ws.emitOpen();
+      ws.emitJson({
+        type: "ai_commentary",
+        match_id: "demo",
+        sequence_no: 6,
+        text: "Cracking cover drive through the gap!",
+        created_at: "2026-12-23T14:05:00Z",
+      });
+      ws.emitJson({
+        type: "ai_innings_summary",
+        match_id: "demo",
+        innings: 1,
+        batting_team: "Coastal Cyclones",
+        bowling_team: "Desert Dynamos",
+        score: { runs: 18, wickets: 0, overs: "1.0", run_rate: 18.0 },
+        highlights: [
+          "Coastal Cyclones posted 18/0 in 1.0 overs.",
+          "Aarav scored an unbeaten 12 off 4 deliveries.",
+          "Vikram conceded 18 runs in the opening over.",
+        ],
+        created_at: "2026-12-23T14:06:00Z",
+      });
+    });
+
+    expect(
+      within(ballSection).getByText("Cracking cover drive through the gap!")
+    ).toBeInTheDocument();
+
+    const summaryBox = screen.getByLabelText("Innings AI summaries");
+    expect(within(summaryBox).getByText(/Innings 1 Summary/)).toBeInTheDocument();
+    expect(
+      within(summaryBox).getByText("Coastal Cyclones posted 18/0 in 1.0 overs.")
+    ).toBeInTheDocument();
+    expect(
+      within(summaryBox).getByText("Vikram conceded 18 runs in the opening over.")
+    ).toBeInTheDocument();
+  });
 });

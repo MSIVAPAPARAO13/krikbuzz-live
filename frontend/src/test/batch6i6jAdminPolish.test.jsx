@@ -407,4 +407,108 @@ describe("Batch 6I + 6J — Admin Console, Match/Squad Management & Polish", () 
       expect(screen.getByRole("heading", { name: "Welcome back" })).toBeInTheDocument();
     });
   });
+
+  it("allows admin to create teams, navigate via Manage link, create innings, and register players", async () => {
+    seedSession("admin");
+    vi.spyOn(matchesService, "listMatches").mockResolvedValue({
+      matches: SAMPLE_MATCHES,
+      meta: { page: 1, page_size: 100, total: 2 },
+    });
+    vi.spyOn(adminService, "listAdminMatches").mockResolvedValue({
+      matches: [{ ...SAMPLE_MATCHES[0], match_id: 1 }],
+      meta: { page: 1, page_size: 100, total: 1 },
+    });
+    vi.spyOn(adminService, "listAdminTeams").mockResolvedValue({
+      teams: [
+        { id: 1, name: "Coastal Cyclones", short_name: "CCY" },
+        { id: 2, name: "Desert Dynamos", short_name: "DDY" },
+      ],
+      total: 2,
+    });
+    const createTeamSpy = vi.spyOn(adminService, "createTeam").mockResolvedValueOnce({
+      id: 7,
+      name: "Mumbai Mavericks",
+      short_name: "MMV",
+    });
+
+    const view1 = renderApp("/admin/matches?create=1");
+
+    await waitFor(() => {
+      expect(screen.getByRole("link", { name: "Manage" })).toHaveAttribute(
+        "href",
+        "/admin/matches/1"
+      );
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "+ Create New Team" }));
+    fireEvent.change(screen.getByLabelText("Team name"), {
+      target: { value: "Mumbai Mavericks" },
+    });
+    fireEvent.change(screen.getByLabelText("Short code"), {
+      target: { value: "mmv" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Add Team" }));
+
+    await waitFor(() => {
+      expect(createTeamSpy).toHaveBeenCalledWith({
+        name: "Mumbai Mavericks",
+        short_name: "MMV",
+      });
+    });
+    expect(
+      screen.getByText(/Team "Mumbai Mavericks" \(MMV, ID #7\) created\./i)
+    ).toBeInTheDocument();
+    view1.unmount();
+
+    // Test Create Innings & Register New Player inside /admin/matches/1
+    vi.spyOn(adminService, "getAdminMatch").mockResolvedValue(SAMPLE_MATCHES[0]);
+    vi.spyOn(adminService, "listMatchSquad").mockResolvedValue({ squad: SAMPLE_SQUAD });
+    vi.spyOn(matchesService, "listInnings").mockResolvedValue({ innings: [] });
+    vi.spyOn(adminService, "listAdminPlayers").mockResolvedValue({ players: [], total: 0 });
+    const createInningsSpy = vi
+      .spyOn(adminService, "createInnings")
+      .mockResolvedValueOnce({
+        innings: 1,
+        batting_team: SAMPLE_MATCHES[0].team_a,
+        bowling_team: SAMPLE_MATCHES[0].team_b,
+        target_runs: null,
+        status: "in_progress",
+      });
+    const createPlayerSpy = vi
+      .spyOn(adminService, "createPlayer")
+      .mockResolvedValueOnce({
+        id: 55,
+        name: "Suryakumar Test",
+        role: "batter",
+        team_id: 1,
+      });
+
+    renderApp("/admin/matches/1");
+    await waitFor(() => {
+      expect(screen.getByRole("heading", { name: "Innings Setup" })).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Create Innings" }));
+    await waitFor(() => {
+      expect(createInningsSpy).toHaveBeenCalledWith(1, {
+        batting_team_id: 1,
+        bowling_team_id: 2,
+        target_runs: null,
+      });
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "+ Register New Player" }));
+    fireEvent.change(screen.getByLabelText("Player name"), {
+      target: { value: "Suryakumar Test" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Add Player" }));
+    await waitFor(() => {
+      expect(createPlayerSpy).toHaveBeenCalledWith({
+        team_id: 1,
+        name: "Suryakumar Test",
+        role: "all_rounder",
+      });
+    });
+    expect(screen.getByLabelText(/Player ID/i)).toHaveValue(55);
+  });
 });

@@ -13,6 +13,7 @@ from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 
 from app.api.auth import router as auth_router
+from app.api.admin_matches import admin_ref_router as admin_ref_router
 from app.api.admin_matches import router as admin_matches_router
 from app.api.admin_squads import router as admin_squads_router
 from app.api.ask import router as ask_router
@@ -163,6 +164,7 @@ def create_app() -> FastAPI:
     app.include_router(matches_router)
     app.include_router(innings_router)
     app.include_router(admin_matches_router)
+    app.include_router(admin_ref_router)
     app.include_router(admin_squads_router)
     app.include_router(admin_innings_router)
     app.include_router(scoring_router)

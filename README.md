@@ -36,9 +36,9 @@ Supports finished matches with toss summary, multi-innings scorecards, and match
 ![Completed Match View](docs/screenshots/05-completed-match.png)
 
 ### 5. Over Predictions, Leaderboard, Fan Chat, AI Commentary & Ask Match AI
-- **Over Predictions & Leaderboard**: Fans predict upcoming over run buckets (`0-5`, `6-10`, `11+`) protected by `SELECT FOR UPDATE` match locking; completed overs auto-settle (`10` exact / `3` adjacent / `0` miss) and broadcast leaderboard updates over WebSockets.
+- **Over Predictions & Leaderboard**: Fans predict upcoming over run buckets (`0-5`, `6-10`, `11+`) protected by `SELECT FOR UPDATE` match locking, with live legal-ball progress (`k/6 legal balls`), automatic reload hydration (`GET /api/matches/{external_code}/predictions`), and 409 conflict auto-sync; completed overs auto-settle (`10` exact / `3` adjacent / `0` miss) and broadcast leaderboard updates over WebSockets.
 - **Real-Time Fan Chat**: Redis Lua rate-limited (`5 msg / 10s`) and fail-closed Gemini AI moderated before saving to PostgreSQL `chat_messages`.
-- **AI Ball-by-Ball Commentary**: Async `CommentaryWorker` generates delivery commentary via Gemini, persists to `balls.commentary`, and streams live `ai_commentary` frames.
+- **AI Ball-by-Ball Commentary & Innings Summary**: Async `CommentaryWorker` generates delivery commentary via Gemini, persists to `balls.commentary`, attaches live `ai_commentary` frames inline to ball events, and publishes 3 grounded highlights via `ai_innings_summary` when an innings completes.
 - **Ask Match AI Assistant**: Routes natural-language questions (including typo-tolerant matching like `"who is the highest runscroer in this amtch"`) strictly to allowlisted read-only PostgreSQL queries—never LLM-generated SQL—protected by per-user/IP Redis rate limiting (`10 req / 60s`).
 
 ![Predictions, Leaderboard, Fan Chat, AI Commentary, and Ask Match](docs/screenshots/04-predictions-chat-ask-ai.png)
@@ -114,6 +114,7 @@ Base HTTP prefix: `/api`. Public match routes use `external_code` (e.g. `demo`);
 
 | Method | Endpoint | Auth | Request Body / Query | Response & Behavior |
 | --- | --- | --- | --- | --- |
+| `GET` | `/api/matches/{external_code}/predictions` | Fan JWT (`403` for admin) | — | Returns the authenticated fan's predictions `{"predictions": [...]}` ordered by `(innings, over)` so page reloads restore locked picks. |
 | `POST` | `/api/matches/{external_code}/predictions` | Fan JWT (`403` for admin) | `{"innings": 1..4, "over": >=1, "bucket": "0-5" \| "6-10" \| "11+"}` | Locks parent match row (`SELECT FOR UPDATE`) to reject overs once ball 1 starts (`422`) and duplicates (`409`); stores `201` `PredictionPublic`. |
 | `GET` | `/api/matches/{external_code}/leaderboard` | Public | Query: `limit` (1–100, default `20`), `offset` (`>=0`) | Returns ranked fans `{"entries": [{"rank", "user_id", "display_name", "points", "exact_hits", "adjacent_hits", "total_predictions"}], "meta"}`. |
 
@@ -131,6 +132,11 @@ All require `Authorization: Bearer <token>` whose user row in PostgreSQL has `ro
 
 | Method | Endpoint | Request Body | Response & Behavior |
 | --- | --- | --- | --- |
+| `GET` | `/api/admin/teams` | Query: `limit`, `offset` | Returns registered teams (`teams`, `total`). |
+| `POST` | `/api/admin/teams` | `{"name", "short_name"}` | Creates team (`201 TeamPublic`, `409` duplicate). |
+| `GET` | `/api/admin/players` | Query: `team_id?`, `limit`, `offset` | Returns registered players (`players`, `total`). |
+| `POST` | `/api/admin/players` | `{"team_id", "name", "role?", "batting_style?", "bowling_style?"}` | Registers player (`201 PlayerPublic`, `409` duplicate). |
+| `GET` | `/api/admin/matches` | Query: `status?`, `limit`, `offset` | Lists active matches including internal `match_id` (`AdminMatchListResponse`). |
 | `POST` | `/api/admin/matches` | `{"external_code", "format", "status", "team_a_id", "team_b_id", "overs_limit", "venue?", "start_at?"}` | Validates distinct teams, creates `matches` + `match_teams`, returns `201` `MatchPublic` (`409` on duplicate code). |
 | `GET` | `/api/admin/matches/{match_id}` | Path: integer `match_id` | Returns `200` `MatchPublic` or `404` (soft-deleted matches excluded). |
 | `PATCH` | `/api/admin/matches/{match_id}` | Partial `{"format?", "status?", "venue?", "start_at?", "overs_limit?", "toss_winner_id?", "toss_decision?", "winner_id?", "result_summary?"}` | Updates allowed fields (`extra="forbid"` rejects immutable IDs/teams); returns `200` `MatchPublic`. |
@@ -145,7 +151,7 @@ All require `Authorization: Bearer <token>` whose user row in PostgreSQL has `ro
 
 | Protocol | Endpoint | Behavior & Event Types |
 | --- | --- | --- |
-| `WS` | `/ws?matchId={external_code}&since={seq}` | Subscribes to Redis channel `krikbuzz:match:{external_code}:balls`, replays committed PostgreSQL balls with `sequence > since`, then streams deduplicated `ball`, `ai_commentary`, `prediction_settled`, `leaderboard_update`, and `chat_message` events. Closes `4404` if match not found. |
+| `WS` | `/ws?matchId={external_code}&since={seq}` | Subscribes to Redis channel `krikbuzz:match:{external_code}:balls` with single-serialize fan-out (`_PreparedPayload`), replays committed PostgreSQL balls with `sequence > since`, and streams deduplicated `ball`, `ai_commentary`, `ai_innings_summary`, `prediction_settled`, `leaderboard_update`, and `chat_message` events. Closes `4404` / `1008` if match not found. |
 
 ---
 
@@ -199,7 +205,7 @@ See [docs/LOCAL_DEVELOPMENT.md](docs/LOCAL_DEVELOPMENT.md) for Windows loopback 
 
 | Document | Contents |
 | --- | --- |
-| [ARCHITECTURE.md](docs/ARCHITECTURE.md) | Layered system architecture, real-time flow, and component responsibilities |
+| [ARCHITECTURE.md](docs/ARCHITECTURE.md) | Layered system architecture, real-time flow, and 100,000-fan scaling analysis |
 | [DATABASE.md](docs/DATABASE.md) | PostgreSQL 17 schema, 10 tables, cricket constraints, and soft-delete rules |
 | [API_REFERENCE.md](docs/API_REFERENCE.md) | Detailed REST & WebSocket endpoint reference |
 | [AUTHENTICATION_AND_SECURITY.md](docs/AUTHENTICATION_AND_SECURITY.md) | Argon2id, JWT, RBAC, `create_admin.py`, rate limiting, headers, `sessionStorage` trade-off, secret rotation |

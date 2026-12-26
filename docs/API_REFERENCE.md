@@ -25,6 +25,7 @@ Public match routes identify matches by `external_code` (for example `demo`). Ad
 
 | Method | Path | Auth | Summary |
 | --- | --- | --- | --- |
+| `GET` | `/api/matches/{external_code}/predictions` | Fan (`403` for admin) | Returns the authenticated fan's predictions for that match (`{"predictions": [...]}`) ordered by `(innings, over)` so reloads immediately restore locked picks. |
 | `POST` | `/api/matches/{external_code}/predictions` | Fan (`403` for admin) | Body `{"innings": 1..4, "over": >=1, "bucket": "0-5" \| "6-10" \| "11+"}`. Match-row lock coordinates against over start; rejects duplicates (`409`) or started/past overs (`422`). |
 | `GET` | `/api/matches/{external_code}/leaderboard` | Public | Query: `limit` (1–100, default 20), `offset` (>=0). Returns ranked `entries` (`rank`, `user_id`, `display_name`, `points`, `exact_hits`, `adjacent_hits`, `total_predictions`) plus `meta`. |
 
@@ -42,6 +43,11 @@ All admin endpoints require `role == "admin"` verified live against PostgreSQL (
 
 | Method | Path | Summary |
 | --- | --- | --- |
+| `GET` | `/api/admin/teams` | List registered cricket teams (`teams`, `total`). |
+| `POST` | `/api/admin/teams` | Create team (`name`, `short_name`). |
+| `GET` | `/api/admin/players` | List registered players (optional `team_id` filter). |
+| `POST` | `/api/admin/players` | Register player (`team_id`, `name`, optional `role`, styles). |
+| `GET` | `/api/admin/matches` | List active matches including internal `match_id` for admin workflows. |
 | `POST` | `/api/admin/matches` | Create match (`external_code`, `format`, `status`, `team_a_id`, `team_b_id`, `overs_limit`, optional `venue`, `start_at`). |
 | `GET` | `/api/admin/matches/{match_id}` | Fetch active match details by integer `match_id`. |
 | `PATCH` | `/api/admin/matches/{match_id}` | Partial update of permitted match fields (`format`, `status`, `venue`, `start_at`, `overs_limit`, `toss_winner_id`, `toss_decision`, `winner_id`, `result_summary`). |
@@ -54,4 +60,4 @@ All admin endpoints require `role == "admin"` verified live against PostgreSQL (
 
 ## WebSocket Endpoint
 
-- `GET /ws?matchId={external_code}&since={seq}` — Subscribes to match updates (`ball`, `chat_message`, `ai_commentary`, `prediction_settled`, `leaderboard_update`) and replays balls with `sequence > since` from PostgreSQL. See [REALTIME_WEBSOCKETS.md](REALTIME_WEBSOCKETS.md).
+- `GET /ws?matchId={external_code}&since={seq}` — Subscribes to match updates (`ball`, `chat_message`, `ai_commentary`, `ai_innings_summary`, `prediction_settled`, `leaderboard_update`) and replays balls with `sequence > since` from PostgreSQL. See [REALTIME_WEBSOCKETS.md](REALTIME_WEBSOCKETS.md).

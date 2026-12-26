@@ -1,14 +1,20 @@
-import { useEffect, useRef, useState } from "react";
-import { Play, Save } from "lucide-react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { Play, PlusCircle, Save } from "lucide-react";
 
 import {
   buildMatchUpdatePayload,
   MATCH_FORMAT_VALUES,
   MATCH_STATUS_VALUES,
+  parsePositiveIntId,
   toDateTimeLocalInput,
   TOSS_DECISION_VALUES,
 } from "../../features/admin/adminUtils.js";
-import { simulateDelivery, updateAdminMatch } from "../../services/api/adminService.js";
+import {
+  createInnings,
+  simulateDelivery,
+  updateAdminMatch,
+} from "../../services/api/adminService.js";
+import { listInnings } from "../../services/api/matchesService.js";
 import { PrimaryButton, SecondaryButton } from "../common/Buttons.jsx";
 import StatusBadge from "../common/StatusBadge.jsx";
 import ConfirmDialog from "../feedback/ConfirmDialog.jsx";
@@ -43,6 +49,23 @@ export default function AdminMatchEditorPanel({ matchId, match, onUpdated }) {
 
   const saveInFlightRef = useRef(false);
   const simInFlightRef = useRef(false);
+  const inningsInFlightRef = useRef(false);
+
+  const [inningsList, setInningsList] = useState([]);
+  const [battingTeamId, setBattingTeamId] = useState("");
+  const [targetRunsInput, setTargetRunsInput] = useState("");
+  const [inningsError, setInningsError] = useState(null);
+  const [inningsSuccess, setInningsSuccess] = useState(null);
+  const [isCreatingInnings, setIsCreatingInnings] = useState(false);
+
+  const loadInningsList = useCallback(async () => {
+    try {
+      const data = await listInnings(matchId);
+      setInningsList(Array.isArray(data?.innings) ? data.innings : []);
+    } catch {
+      setInningsList([]);
+    }
+  }, [matchId]);
 
   useEffect(() => {
     setDraft(createDraftFromMatch(match));
@@ -51,7 +74,14 @@ export default function AdminMatchEditorPanel({ matchId, match, onUpdated }) {
     setSaveSuccess(null);
     setSimResult(null);
     setSimError(null);
-  }, [match]);
+    setInningsError(null);
+    setInningsSuccess(null);
+    setTargetRunsInput("");
+    if (match?.team_a?.id) {
+      setBattingTeamId(String(match.team_a.id));
+    }
+    loadInningsList();
+  }, [match, loadInningsList]);
 
   if (!match) {
     return null;
@@ -124,6 +154,45 @@ export default function AdminMatchEditorPanel({ matchId, match, onUpdated }) {
     } finally {
       simInFlightRef.current = false;
       setIsSimulating(false);
+    }
+  };
+
+  const handleCreateInnings = async (event) => {
+    event.preventDefault();
+    if (inningsInFlightRef.current || participatingTeams.length < 2) return;
+    const batId = parsePositiveIntId(battingTeamId);
+    const bowlTeam = participatingTeams.find((t) => t.id !== batId);
+    if (!batId || !bowlTeam) {
+      setInningsError("Select a valid batting team.");
+      return;
+    }
+    const targetVal = String(targetRunsInput || "").trim();
+    const parsedTarget = targetVal ? parsePositiveIntId(targetVal) : null;
+    if (targetVal && !parsedTarget) {
+      setInningsError("Target runs must be a positive integer.");
+      return;
+    }
+
+    setInningsError(null);
+    setInningsSuccess(null);
+    setIsCreatingInnings(true);
+    inningsInFlightRef.current = true;
+    try {
+      const created = await createInnings(matchId, {
+        batting_team_id: batId,
+        bowling_team_id: bowlTeam.id,
+        target_runs: parsedTarget,
+      });
+      setInningsSuccess(
+        `Innings ${created.innings} started (${created.batting_team?.short_name} batting).`
+      );
+      setTargetRunsInput("");
+      await loadInningsList();
+    } catch (err) {
+      setInningsError(err?.message || "Unable to create innings.");
+    } finally {
+      inningsInFlightRef.current = false;
+      setIsCreatingInnings(false);
     }
   };
 
@@ -379,6 +448,87 @@ export default function AdminMatchEditorPanel({ matchId, match, onUpdated }) {
           </PrimaryButton>
         </div>
       </form>
+
+      <div className="pt-4 mt-4 border-top">
+        <div className="d-flex flex-wrap align-items-center justify-content-between gap-2 mb-2">
+          <h3 className="kb-section-title mb-0">Innings Setup</h3>
+          <span className="badge text-bg-light border text-dark kb-tabular">
+            {inningsList.length} {inningsList.length === 1 ? "innings" : "innings"}
+          </span>
+        </div>
+
+        {inningsList.length > 0 && (
+          <div className="d-flex flex-wrap gap-2 mb-3">
+            {inningsList.map((inn) => (
+              <span
+                key={inn.innings}
+                className="badge text-bg-light border text-dark py-2 px-3 kb-tabular"
+              >
+                Innings {inn.innings}: {inn.batting_team?.short_name} vs{" "}
+                {inn.bowling_team?.short_name} ({inn.status})
+                {inn.target_runs ? ` · Target ${inn.target_runs}` : ""}
+              </span>
+            ))}
+          </div>
+        )}
+
+        {inningsSuccess && (
+          <div className="alert alert-success small mb-3" role="status">
+            {inningsSuccess}
+          </div>
+        )}
+        {inningsError && (
+          <div className="mb-3">
+            <ErrorMessage title="Innings setup failed" message={inningsError} />
+          </div>
+        )}
+
+        <form onSubmit={handleCreateInnings} noValidate className="row g-2 align-items-end">
+          <div className="col-12 col-sm-5">
+            <label htmlFor="create-innings-batting-team" className="form-label small fw-medium mb-1">
+              Batting team
+            </label>
+            <select
+              id="create-innings-batting-team"
+              className="form-select form-select-sm"
+              value={battingTeamId}
+              onChange={(e) => setBattingTeamId(e.target.value)}
+              disabled={isCreatingInnings}
+            >
+              {participatingTeams.map((t) => (
+                <option key={t.id} value={t.id}>
+                  {t.name} ({t.short_name})
+                </option>
+              ))}
+            </select>
+          </div>
+          <div className="col-12 col-sm-4">
+            <label htmlFor="create-innings-target" className="form-label small fw-medium mb-1">
+              Target runs (optional)
+            </label>
+            <input
+              id="create-innings-target"
+              type="number"
+              min="1"
+              className="form-control form-control-sm"
+              value={targetRunsInput}
+              onChange={(e) => setTargetRunsInput(e.target.value)}
+              placeholder="e.g. 165"
+              disabled={isCreatingInnings}
+            />
+          </div>
+          <div className="col-12 col-sm-3 d-grid">
+            <SecondaryButton
+              type="submit"
+              disabled={isCreatingInnings}
+              className="btn-sm d-inline-flex align-items-center justify-content-center gap-1"
+            >
+              <PlusCircle size={14} aria-hidden="true" />
+              <span>{isCreatingInnings ? "Creating..." : "Create Innings"}</span>
+            </SecondaryButton>
+          </div>
+        </form>
+      </div>
 
       <ConfirmDialog
         open={confirmSimulate}

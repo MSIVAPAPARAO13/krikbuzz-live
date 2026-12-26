@@ -93,6 +93,13 @@ test.describe("Live Full-Stack Integration (Vite + FastAPI + PostgreSQL + Redis 
       page.getByText(/Prediction locked in for Innings 1, Over \d+: 6-10 runs/i)
     ).toBeVisible();
 
+    // Reload page -> locked prediction hydrates automatically from PostgreSQL (no 409 form)
+    await page.reload();
+    await expect(
+      page.getByText(/Prediction locked in for Innings 1, Over \d+: 6-10 runs/i)
+    ).toBeVisible({ timeout: 10000 });
+    await expect(page.getByText("Connected")).toBeVisible({ timeout: 10000 });
+
     // Submit live fan chat -> moderated by Gemini -> persisted in DB -> echoed via WebSocket
     const chatText = `Excited for this T20 contest ${uniqueSuffix}!`;
     const chatRegion = page.getByRole("region", { name: /Fan Chat/i });
@@ -141,6 +148,48 @@ test.describe("Deterministic Mocked Browser Verification (Admin & Responsive Lay
 
     await page.route("**/api/health", (route) =>
       route.fulfill({ json: { status: "ok" } })
+    );
+    await page.route("**/api/admin/matches?*", (route) =>
+      route.fulfill({
+        json: {
+          matches: [
+            {
+              match_id: 1,
+              id: "demo",
+              format: "T20",
+              status: "live",
+              team_a: { id: 1, name: "Coastal Cyclones", short_name: "CCY" },
+              team_b: { id: 2, name: "Desert Dynamos", short_name: "DDY" },
+              venue: "Krikbuzz Demo Arena",
+              start_at: "2026-12-23T14:00:00Z",
+              overs_limit: 20,
+            },
+          ],
+          meta: { page: 1, page_size: 100, total: 1 },
+        },
+      })
+    );
+    await page.route("**/api/admin/teams?*", (route) =>
+      route.fulfill({
+        json: {
+          teams: [
+            { id: 1, name: "Coastal Cyclones", short_name: "CCY" },
+            { id: 2, name: "Desert Dynamos", short_name: "DDY" },
+          ],
+          total: 2,
+        },
+      })
+    );
+    await page.route("**/api/admin/players?*", (route) =>
+      route.fulfill({
+        json: {
+          players: [{ id: 1, name: "Aarav Sehwag", role: "batter", team_id: 1 }],
+          total: 1,
+        },
+      })
+    );
+    await page.route("**/api/matches/1/innings", (route) =>
+      route.fulfill({ json: { innings: [] } })
     );
     await page.route("**/api/matches?*", (route) =>
       route.fulfill({
@@ -210,7 +259,7 @@ test.describe("Deterministic Mocked Browser Verification (Admin & Responsive Lay
 
       await page.goto("/admin/matches/1");
       await expect(page.getByRole("heading", { name: "Edit Match #1" })).toBeVisible();
-      await expect(page.getByText("Aarav Sehwag")).toBeVisible();
+      await expect(page.getByText("Aarav Sehwag", { exact: true })).toBeVisible();
       await assertNoHorizontalOverflow(page);
     }
 

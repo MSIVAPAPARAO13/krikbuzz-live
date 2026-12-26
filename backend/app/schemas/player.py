@@ -47,3 +47,10 @@ class PlayerCreate(BaseModel):
         trimmed = value.strip()
         return trimmed or None
 
+
+class PlayerListResponse(ORMModel):
+    """Envelope for admin player directory."""
+
+    players: list[PlayerPublic]
+    total: int = Field(ge=0)
+

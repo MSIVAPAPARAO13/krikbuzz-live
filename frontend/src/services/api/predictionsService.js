@@ -1,5 +1,12 @@
 import api from "../api.js";
 
+export async function getMyPredictions(externalCode) {
+  const { data } = await api.get(
+    `/matches/${encodeURIComponent(externalCode)}/predictions`
+  );
+  return data;
+}
+
 export async function submitPrediction(externalCode, { innings, over, bucket }) {
   const { data } = await api.post(
     `/matches/${encodeURIComponent(externalCode)}/predictions`,

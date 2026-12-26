@@ -600,4 +600,80 @@ describe("Batch 6E/6F — Integrated Match Centre (WebSocket, Predictions & Lead
     unmount();
     expect(FakeWebSocket.instances[1].readyState).toBe(3);
   });
+
+  it("hydrates existing fan predictions on reload and recovers cleanly from 409 duplicate submit", async () => {
+    seedSession("fan", 7, "Ravi Fan");
+
+    vi.spyOn(scoringService, "getMatchScoreboard").mockResolvedValue(INITIAL_SCOREBOARD);
+    vi.spyOn(scoringService, "getMatchBalls").mockResolvedValue({ balls: [BALL_SEQ_6] });
+    vi.spyOn(matchesService, "listMatches").mockResolvedValue({
+      matches: [MATCH_DEMO],
+      meta: { page: 1, page_size: 100, total: 1 },
+    });
+    vi.spyOn(predictionsService, "getLeaderboard").mockResolvedValue({ entries: [] });
+
+    // First load: getMyPredictions already has Innings 1 Over 2 locked in from earlier session
+    const myPredSpy = vi
+      .spyOn(predictionsService, "getMyPredictions")
+      .mockResolvedValueOnce({
+        predictions: [
+          {
+            innings: 1,
+            over: 2,
+            bucket: "11+",
+            status: "open",
+            points: 0,
+            actual_bucket: null,
+          },
+        ],
+      });
+
+    const firstRender = renderMatchPage("/matches/demo");
+
+    await waitFor(() => {
+      expect(
+        screen.getByText(/Prediction locked in for Innings 1, Over 2: 11\+ runs/i)
+      ).toBeInTheDocument();
+    });
+    expect(myPredSpy).toHaveBeenCalledWith("demo");
+    expect(
+      screen.queryByRole("button", { name: /Submit prediction for Over 2/i })
+    ).not.toBeInTheDocument();
+    firstRender.unmount();
+
+    // Second scenario: two-tab 409 conflict auto-hydrates instead of sticking on error
+    vi.spyOn(predictionsService, "getMyPredictions")
+      .mockResolvedValueOnce({ predictions: [] })
+      .mockResolvedValueOnce({
+        predictions: [
+          {
+            innings: 1,
+            over: 2,
+            bucket: "6-10",
+            status: "open",
+            points: 0,
+            actual_bucket: null,
+          },
+        ],
+      });
+    vi.spyOn(predictionsService, "submitPrediction").mockRejectedValueOnce({
+      status: 409,
+      message: "you have already submitted a prediction for this over",
+    });
+
+    renderMatchPage("/matches/demo");
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: /Submit prediction for Over 2/i })).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: /6–10 runs/i }));
+    fireEvent.click(screen.getByRole("button", { name: /Submit prediction for Over 2/i }));
+
+    await waitFor(() => {
+      expect(
+        screen.getByText(/Prediction locked in for Innings 1, Over 2: 6-10 runs/i)
+      ).toBeInTheDocument();
+    });
+    expect(screen.queryByText(/Prediction unavailable/i)).not.toBeInTheDocument();
+  });
 });

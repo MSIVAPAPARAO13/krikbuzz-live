@@ -708,3 +708,212 @@ def test_batch3_existing_http_endpoints_unchanged(b3_factory):
 
         sb = client.get(f"/api/matches/{fx['code']}/scoreboard")
         assert sb.status_code == 200 and sb.json()["match"] == fx["code"]
+
+
+# ================================================================ J. 50-Client WS Load, Latency & Simultaneous Reconnect
+async def test_ws_50_simultaneous_clients_latency_and_reconnect_replay(b3_factory):
+    """Verify 50 concurrent WS clients receive every committed ball < 1s with zero loss/duplicates,
+    and handle simultaneous mid-stream reconnects with sequence replay."""
+    import socket
+    import statistics
+    import threading
+
+    import uvicorn
+    import websockets
+    from fastapi.concurrency import run_in_threadpool
+
+    from app.services.realtime import SyncRedisBallPublisher
+
+    fx = _seed_match_fixture(b3_factory)
+    redis_url = get_settings().redis_url.replace("://localhost:", "://127.0.0.1:")
+    app = _configure_app(b3_factory, redis_url=redis_url)
+
+    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    sock.bind(("127.0.0.1", 0))
+    port = sock.getsockname()[1]
+    sock.listen(128)
+
+    config = uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning")
+    server = uvicorn.Server(config)
+    server.install_signal_handlers = lambda: None
+    server_thread = threading.Thread(
+        target=server.run,
+        kwargs={"sockets": [sock]},
+        daemon=True,
+    )
+    server_thread.start()
+
+    pub = SyncRedisBallPublisher(redis_url)
+    pub._get_client().ping()  # pre-warm persistent publisher socket
+    try:
+        deadline = time.monotonic() + 8.0
+        while not (server.started and getattr(app.state, "realtime", None) and app.state.realtime.subscriber_running):
+            if time.monotonic() > deadline:
+                pytest.fail("Uvicorn/RealtimeHub did not start within 8s")
+            await asyncio.sleep(0.05)
+
+        hub: RealtimeHub = app.state.realtime
+        num_clients = 50
+        num_live_balls = 10
+        ws_url = f"ws://127.0.0.1:{port}/ws?matchId={fx['code']}&since=0"
+
+        sockets = await asyncio.gather(
+            *[websockets.connect(ws_url) for _ in range(num_clients)]
+        )
+        try:
+            wait_deadline = time.monotonic() + 8.0
+            while hub.connection_count(fx["code"]) < num_clients:
+                if time.monotonic() > wait_deadline:
+                    pytest.fail(
+                        f"Expected {num_clients} connected clients, got {hub.connection_count(fx['code'])}"
+                    )
+                await asyncio.sleep(0.02)
+
+            # Confirm all 50 clients have finished Step B/C replay and entered live _sender_loop
+            async def _await_live_ready(ws) -> None:
+                await ws.send('{"type":"ping"}')
+                while True:
+                    msg = json.loads(await asyncio.wait_for(ws.recv(), timeout=8.0))
+                    if msg.get("type") == "pong":
+                        return
+
+            await asyncio.gather(*(_await_live_ready(ws) for ws in sockets))
+
+            received_seqs: list[list[int]] = [[] for _ in range(num_clients)]
+            latencies_ms: list[float] = []
+            latencies_by_seq: dict[int, list[float]] = {}
+            publish_times: dict[int, float] = {}
+            t_test_start = time.perf_counter()
+
+            async def _drain_until(client_idx: int, ws, target_seq: int) -> None:
+                while not received_seqs[client_idx] or received_seqs[client_idx][-1] < target_seq:
+                    raw = await asyncio.wait_for(ws.recv(), timeout=5.0)
+                    msg = json.loads(raw)
+                    if msg.get("type") == "ball":
+                        seq = int(msg["seq"])
+                        t_recv = time.perf_counter()
+                        received_seqs[client_idx].append(seq)
+                        t_pub = publish_times.get(seq)
+                        if t_pub is not None:
+                            ms = (t_recv - t_pub) * 1000.0
+                            latencies_ms.append(ms)
+                            latencies_by_seq.setdefault(seq, []).append(ms)
+
+            def _submit_ball_sync(runs_val: int) -> int:
+                db = b3_factory()
+                try:
+                    def _timed_pub(code: str, payload: dict) -> bool:
+                        publish_times[int(payload["seq"])] = time.perf_counter()
+                        print(f"[PUB] seq={payload['seq']} at +{(publish_times[int(payload['seq'])]-t_test_start)*1000:.1f}ms", flush=True)
+                        return pub.publish(code, payload)
+
+                    res = build_scoring_service(
+                        db,
+                        publisher=_timed_pub,
+                        commentary_enqueuer=lambda *_: False,
+                        summary_enqueuer=lambda *_: False,
+                    ).submit_delivery(
+                        fx["match"].id,
+                        DeliveryInput(
+                            innings_id=fx["inn1"].id,
+                            batter_id=fx["pa"][0].id,
+                            non_striker_id=fx["pa"][1].id,
+                            bowler_id=fx["pb"][0].id,
+                            runs_batter=runs_val,
+                        ),
+                    )
+                    return res.ball.sequence_no
+                finally:
+                    db.close()
+
+            def _produce_ten_balls_in_worker() -> None:
+                for i in range(num_live_balls):
+                    _submit_ball_sync(i % 4)
+                    time.sleep(0.05)
+
+            readers = [
+                asyncio.create_task(_drain_until(idx, ws, num_live_balls))
+                for idx, ws in enumerate(sockets)
+            ]
+
+            try:
+                await asyncio.sleep(0.02)
+                await asyncio.to_thread(_produce_ten_balls_in_worker)
+                await asyncio.gather(*readers)
+            finally:
+                for r in readers:
+                    if not r.done():
+                        r.cancel()
+                await asyncio.gather(*readers, return_exceptions=True)
+
+            expected = list(range(1, num_live_balls + 1))
+            total_received = sum(len(seqs) for seqs in received_seqs)
+            missing_count = sum(len(set(expected) - set(seqs)) for seqs in received_seqs)
+            duplicate_count = sum(len(seqs) - len(set(seqs)) for seqs in received_seqs)
+
+            assert total_received == num_clients * num_live_balls
+            assert missing_count == 0
+            assert duplicate_count == 0
+            for seqs in received_seqs:
+                assert seqs == expected
+
+            lat_sorted = sorted(latencies_ms)
+            n = len(lat_sorted)
+            p50_ms = statistics.median(lat_sorted)
+            p95_ms = lat_sorted[min(n - 1, int(0.95 * (n - 1)))]
+            p99_ms = lat_sorted[min(n - 1, int(0.99 * (n - 1)))]
+            max_ms = lat_sorted[-1]
+            for s in sorted(latencies_by_seq):
+                sv = sorted(latencies_by_seq[s])
+                print(f"[WS_SEQ_{s}] min={sv[0]:.1f}ms p50={sv[len(sv)//2]:.1f}ms max={sv[-1]:.1f}ms", flush=True)
+            print(
+                f"\n[WS_LOAD_METRICS] clients={num_clients} sent={num_live_balls} "
+                f"expected_deliveries={num_clients * num_live_balls} received={total_received} "
+                f"missing={missing_count} duplicates={duplicate_count} "
+                f"p50_ms={p50_ms:.2f} p95_ms={p95_ms:.2f} p99_ms={p99_ms:.2f} max_ms={max_ms:.2f}"
+            )
+            assert p99_ms < 1000.0
+
+            # Simultaneous reconnect-with-replay for 15 clients while balls 11..14 commit
+            reconnect_count = 15
+            await asyncio.gather(*(ws.close() for ws in sockets[:reconnect_count]))
+            for _ in range(4):
+                await run_in_threadpool(_submit_ball_sync, 1)
+
+            reconnected = await asyncio.gather(
+                *[
+                    websockets.connect(
+                        f"ws://127.0.0.1:{port}/ws?matchId={fx['code']}&since={num_live_balls}"
+                    )
+                    for _ in range(reconnect_count)
+                ]
+            )
+            try:
+                replay_seqs: list[list[int]] = [[] for _ in range(reconnect_count)]
+
+                async def _drain_reconnected(idx: int, ws, target: int) -> None:
+                    while not replay_seqs[idx] or replay_seqs[idx][-1] < target:
+                        raw = await asyncio.wait_for(ws.recv(), timeout=5.0)
+                        msg = json.loads(raw)
+                        if msg.get("type") == "ball":
+                            replay_seqs[idx].append(int(msg["seq"]))
+
+                rec_tasks = [
+                    asyncio.create_task(_drain_reconnected(i, ws, 15))
+                    for i, ws in enumerate(reconnected)
+                ]
+                await asyncio.sleep(0.15)
+                await run_in_threadpool(_submit_ball_sync, 2)
+                await asyncio.gather(*rec_tasks)
+
+                for seqs in replay_seqs:
+                    assert seqs == [11, 12, 13, 14, 15]
+            finally:
+                await asyncio.gather(*(ws.close() for ws in reconnected), return_exceptions=True)
+        finally:
+            await asyncio.gather(*(ws.close() for ws in sockets), return_exceptions=True)
+    finally:
+        pub.close()
+        server.should_exit = True
+        server_thread.join(timeout=8.0)
+        sock.close()

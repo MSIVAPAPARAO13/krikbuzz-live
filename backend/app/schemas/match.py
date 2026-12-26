@@ -45,6 +45,19 @@ class MatchListResponse(BaseModel):
     meta: PaginationMeta
 
 
+class AdminMatchPublic(MatchPublic):
+    """Admin-only match payload pairing internal match_id with MatchPublic fields."""
+
+    match_id: int = Field(ge=1)
+
+
+class AdminMatchListResponse(BaseModel):
+    """Envelope for GET /api/admin/matches payloads."""
+
+    matches: list[AdminMatchPublic]
+    meta: PaginationMeta
+
+
 class MatchCreate(BaseModel):
     """Admin request body for creating a match.
 

@@ -20,10 +20,14 @@ PowerShell start:
 Stop with Ctrl-C.
 """
 
+import argparse
 import hashlib
 import logging
 import random
+import signal
+import threading
 import time
+from typing import Optional
 
 from sqlalchemy import text
 from sqlalchemy.exc import OperationalError, SQLAlchemyError
@@ -194,16 +198,38 @@ def release_simulator_lock(conn, match_code: str = DEMO_CODE) -> None:
             pass
 
 
-def run_demo_simulator(target_code: str = DEMO_CODE) -> None:
+def run_demo_simulator(
+    target_code: str = DEMO_CODE,
+    *,
+    max_deliveries: Optional[int] = None,
+    interval_seconds: float = DELIVERY_INTERVAL_SECONDS,
+) -> int:
     """Main loop for the continuous demo simulator.
 
-    Runs until stopped (Ctrl-C) or the demo match has no active innings.
-    Logs every delivery; recovers from transient DB errors. Always releases
-    its advisory lock and closes the lock connection on exit.
+    Runs until stopped (SIGINT/SIGTERM), ``max_deliveries`` is reached, or the
+    demo match has no active innings. Logs every delivery; recovers from
+    transient DB errors. Always releases its advisory lock and closes the lock
+    connection on exit.
     """
     logger.info("Demo simulator starting. Target match: %s", target_code)
+    stop_event = threading.Event()
+    prev_sigint = None
+    prev_sigterm = None
+
+    def _handle_stop(signum, _frame) -> None:
+        logger.info("Received signal %d; stopping simulator gracefully.", signum)
+        stop_event.set()
+
+    if threading.current_thread() is threading.main_thread():
+        prev_sigint = signal.getsignal(signal.SIGINT)
+        signal.signal(signal.SIGINT, _handle_stop)
+        if hasattr(signal, "SIGTERM"):
+            prev_sigterm = signal.getsignal(signal.SIGTERM)
+            signal.signal(signal.SIGTERM, _handle_stop)
+
     lock_conn = None
     acquired = False
+    deliveries_generated = 0
     try:
         lock_conn = _open_lock_connection()
         acquired = acquire_simulator_lock(lock_conn, target_code)
@@ -213,11 +239,15 @@ def run_demo_simulator(target_code: str = DEMO_CODE) -> None:
                 "Only one worker per target match is allowed. Exiting.",
                 target_code,
             )
-            return
+            return 0
         logger.info("Advisory lock acquired for '%s' — single-worker protection active.", target_code)
 
         consecutive_errors = 0
-        while True:
+        while not stop_event.is_set():
+            if max_deliveries is not None and deliveries_generated >= max_deliveries:
+                logger.info("Reached max_deliveries=%d; exiting.", max_deliveries)
+                break
+
             session, service = _build_service_in_session()
             try:
                 match = service._matches.get_by_external_code(target_code)
@@ -235,6 +265,7 @@ def run_demo_simulator(target_code: str = DEMO_CODE) -> None:
                     break
 
                 result = generate_one_delivery(service, match.id)
+                deliveries_generated += 1
                 consecutive_errors = 0
                 logger.info(
                     "seq=%d over=%d ball=%d batter=%d bowler=%d runs=%d",
@@ -251,7 +282,8 @@ def run_demo_simulator(target_code: str = DEMO_CODE) -> None:
                 if consecutive_errors >= 5:
                     logger.error("Too many consecutive errors, stopping simulator.")
                     break
-                time.sleep(5)
+                stop_event.wait(5.0)
+                continue
             except ValueError as exc:
                 logger.warning("Delivery skipped: %s", exc)
             except Exception as exc:
@@ -260,12 +292,19 @@ def run_demo_simulator(target_code: str = DEMO_CODE) -> None:
             finally:
                 session.close()
 
-            time.sleep(DELIVERY_INTERVAL_SECONDS)
+            if max_deliveries is not None and deliveries_generated >= max_deliveries:
+                break
+            if stop_event.wait(max(0.0, interval_seconds)):
+                break
     except KeyboardInterrupt:
         logger.info("Simulator stopped by operator (Ctrl-C).")
     except Exception as exc:
         logger.error("Could not acquire or maintain advisory lock: %s", exc)
     finally:
+        if prev_sigint is not None:
+            signal.signal(signal.SIGINT, prev_sigint)
+        if prev_sigterm is not None and hasattr(signal, "SIGTERM"):
+            signal.signal(signal.SIGTERM, prev_sigterm)
         from app.services.commentary_service import sync_commentary_enqueuer
         from app.services.realtime import sync_ball_publisher
 
@@ -275,9 +314,19 @@ def run_demo_simulator(target_code: str = DEMO_CODE) -> None:
             if acquired:
                 release_simulator_lock(lock_conn, target_code)
             lock_conn.close()
-        logger.info("Demo simulator exited.")
+        logger.info("Demo simulator exited (deliveries=%d).", deliveries_generated)
+    return deliveries_generated
 
 
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description="Krikbuzz Live continuous demo match simulator")
+    parser.add_argument("--match", default=DEMO_CODE, help="Target match external_code (default: demo)")
+    parser.add_argument("--max-deliveries", type=int, default=None, help="Optional cap for bounded runs")
+    parser.add_argument("--interval", type=float, default=DELIVERY_INTERVAL_SECONDS, help="Seconds between balls")
+    args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
-    run_demo_simulator()
+    run_demo_simulator(
+        target_code=args.match,
+        max_deliveries=args.max_deliveries,
+        interval_seconds=args.interval,
+    )

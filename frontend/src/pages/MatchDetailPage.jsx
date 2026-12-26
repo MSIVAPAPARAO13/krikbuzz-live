@@ -23,8 +23,10 @@ import {
 } from "../features/matches/matchCenterUtils.js";
 import { formatMatchStartTime } from "../features/matches/matchUtils.js";
 import {
+  attachCommentaryToBalls,
   mergeChatMessages,
   mergeCommentaryEvents,
+  mergeInningsSummaries,
 } from "../features/matches/communityUtils.js";
 import {
   getMaxBallSequence,
@@ -34,12 +36,12 @@ import { useMatchWebSocket } from "../hooks/useMatchWebSocket.js";
 import SeoHead, { buildMatchSeo } from "../seo/SeoHead.jsx";
 import { getChatHistory } from "../services/api/chatService.js";
 import { listMatches } from "../services/api/matchesService.js";
-import { getLeaderboard } from "../services/api/predictionsService.js";
+import { getLeaderboard, getMyPredictions } from "../services/api/predictionsService.js";
 import { getMatchBalls, getMatchScoreboard } from "../services/api/scoringService.js";
 
 export default function MatchDetailPage({ wsImpl, wsApiBaseUrl } = {}) {
   const { matchCode } = useParams();
-  const { user } = useAuth();
+  const { user, isAuthenticated, isFan } = useAuth();
 
   const [match, setMatch] = useState(null);
   const [scoreboard, setScoreboard] = useState(null);
@@ -68,6 +70,7 @@ export default function MatchDetailPage({ wsImpl, wsApiBaseUrl } = {}) {
   const [chatLoading, setChatLoading] = useState(true);
   const [chatError, setChatError] = useState(null);
   const [commentaryItems, setCommentaryItems] = useState([]);
+  const [inningsSummaries, setInningsSummaries] = useState([]);
 
   const mountedRef = useRef(true);
   const scoreboardSyncRef = useRef({ inFlight: false, pending: false });
@@ -219,6 +222,7 @@ export default function MatchDetailPage({ wsImpl, wsApiBaseUrl } = {}) {
     setChatMessages([]);
     setChatError(null);
     setCommentaryItems([]);
+    setInningsSummaries([]);
     settledKeysRef.current = new Set();
     leaderboardEventKeyRef.current = null;
     scoreboardSyncRef.current = { inFlight: false, pending: false };
@@ -227,6 +231,34 @@ export default function MatchDetailPage({ wsImpl, wsApiBaseUrl } = {}) {
     loadLeaderboard({ silent: false });
     loadChat();
   }, [matchCode, loadMatchCentre, loadLeaderboard, loadChat]);
+
+  const loadMyPredictions = useCallback(async () => {
+    if (!isAuthenticated || !isFan || !matchCode) {
+      setPredictionsByKey({});
+      return;
+    }
+    try {
+      const data = await getMyPredictions(matchCode);
+      if (!mountedRef.current) return;
+      const items = Array.isArray(data?.predictions) ? data.predictions : [];
+      if (items.length === 0) return;
+      setPredictionsByKey((prev) => {
+        const next = { ...prev };
+        for (const item of items) {
+          if (typeof item?.innings === "number" && typeof item?.over === "number") {
+            next[`${item.innings}:${item.over}`] = item;
+          }
+        }
+        return next;
+      });
+    } catch {
+      // Ignore transient hydration failures; user can still submit or retry.
+    }
+  }, [matchCode, isAuthenticated, isFan]);
+
+  useEffect(() => {
+    loadMyPredictions();
+  }, [loadMyPredictions]);
 
   const refreshScoreboardCoalesced = useCallback(async () => {
     if (scoreboardSyncRef.current.inFlight) {
@@ -355,6 +387,17 @@ export default function MatchDetailPage({ wsImpl, wsApiBaseUrl } = {}) {
         return;
       }
       setCommentaryItems((prev) => mergeCommentaryEvents(prev, payload));
+      setBalls((prev) => attachCommentaryToBalls(prev, payload));
+    },
+    [matchCode]
+  );
+
+  const handleWsInningsSummary = useCallback(
+    (payload) => {
+      if (!payload || (payload.match_id && payload.match_id !== matchCode)) {
+        return;
+      }
+      setInningsSummaries((prev) => mergeInningsSummaries(prev, payload));
     },
     [matchCode]
   );
@@ -368,6 +411,7 @@ export default function MatchDetailPage({ wsImpl, wsApiBaseUrl } = {}) {
     onBall: handleWsBall,
     onChatMessage: handleWsChatMessage,
     onCommentary: handleWsCommentary,
+    onInningsSummary: handleWsInningsSummary,
     onPredictionSettled: handleWsPredictionSettled,
     onLeaderboardUpdate: handleWsLeaderboardUpdate,
   });
@@ -572,7 +616,10 @@ export default function MatchDetailPage({ wsImpl, wsApiBaseUrl } = {}) {
                 predictionsByKey={predictionsByKey}
                 lastSettlement={lastSettlement}
                 onPredictionSaved={handlePredictionSaved}
-                onMatchStateRefresh={() => loadMatchCentre({ silent: true })}
+                onMatchStateRefresh={() => {
+                  loadMatchCentre({ silent: true });
+                  loadMyPredictions();
+                }}
               />
 
               <LeaderboardSection
@@ -602,7 +649,10 @@ export default function MatchDetailPage({ wsImpl, wsApiBaseUrl } = {}) {
             </div>
 
             <div className="col-12 col-lg-5 d-flex flex-column gap-4">
-              <AICommentarySection items={commentaryItems} />
+              <AICommentarySection
+                items={commentaryItems}
+                inningsSummaries={inningsSummaries}
+              />
               <AskMatchSection matchCode={matchCode} />
             </div>
           </div>

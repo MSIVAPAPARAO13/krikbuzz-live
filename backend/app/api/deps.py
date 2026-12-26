@@ -109,6 +109,12 @@ def get_team_service(
     return build_team_service(session)
 
 
+def get_player_service(
+    session: Session = Depends(get_db),
+) -> PlayerService:
+    return build_player_service(session)
+
+
 def get_innings_service(
     session: Session = Depends(get_db),
 ) -> InningsService:

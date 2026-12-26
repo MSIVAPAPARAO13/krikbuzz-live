@@ -12,7 +12,7 @@ Concurrency contract:
 from sqlalchemy import func, select, text
 from sqlalchemy.orm import Session
 
-from app.models import Prediction
+from app.models import Innings, Prediction
 
 
 class PredictionRepository:
@@ -30,6 +30,21 @@ class PredictionRepository:
             Prediction.over_number == over_number,
         )
         return self._session.scalar(statement)
+
+    def list_by_user_and_match(
+        self, user_id: int, match_id: int
+    ) -> list[tuple[Prediction, int]]:
+        """Fetch all predictions for one fan in one match with innings_no in a single JOIN."""
+        statement = (
+            select(Prediction, Innings.innings_no)
+            .join(Innings, Prediction.innings_id == Innings.id)
+            .where(
+                Prediction.user_id == user_id,
+                Prediction.match_id == match_id,
+            )
+            .order_by(Innings.innings_no.asc(), Prediction.over_number.asc())
+        )
+        return list(self._session.execute(statement).all())
 
     def create(
         self,

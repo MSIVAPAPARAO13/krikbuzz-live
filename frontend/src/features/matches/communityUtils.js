@@ -198,3 +198,76 @@ export function mergeCommentaryEvents(
   }
   return next;
 }
+
+/**
+ * Attach incoming live AI commentary text onto the matching delivery item
+ * in the BallByBallSection stream so commentary appears inline immediately.
+ */
+export function attachCommentaryToBalls(existingBalls, commentaryPayload) {
+  if (
+    !Array.isArray(existingBalls) ||
+    !commentaryPayload ||
+    commentaryPayload.type !== "ai_commentary"
+  ) {
+    return existingBalls;
+  }
+  const seq = commentaryPayload.sequence_no;
+  const text =
+    typeof commentaryPayload.text === "string"
+      ? commentaryPayload.text.trim()
+      : "";
+  if (!Number.isInteger(seq) || !text) {
+    return existingBalls;
+  }
+
+  let changed = false;
+  const next = existingBalls.map((item) => {
+    if (item?.event === "delivery" && item?.delivery?.sequence === seq) {
+      if (item.delivery.commentary === text) {
+        return item;
+      }
+      changed = true;
+      return {
+        ...item,
+        delivery: {
+          ...item.delivery,
+          commentary: text,
+        },
+      };
+    }
+    return item;
+  });
+  return changed ? next : existingBalls;
+}
+
+/**
+ * Normalize and deduplicate ai_innings_summary WebSocket payloads by innings number.
+ */
+export function mergeInningsSummaries(existing, payload) {
+  if (!payload || payload.type !== "ai_innings_summary") {
+    return Array.isArray(existing) ? existing : [];
+  }
+  const innings = Number.isInteger(payload.innings) ? payload.innings : null;
+  const highlights = Array.isArray(payload.highlights)
+    ? payload.highlights
+        .map((h) => (typeof h === "string" ? h.trim() : ""))
+        .filter(Boolean)
+        .slice(0, 3)
+    : [];
+  if (innings === null || highlights.length === 0) {
+    return Array.isArray(existing) ? existing : [];
+  }
+
+  const normalized = {
+    innings,
+    battingTeam: payload.batting_team || "Batting Team",
+    bowlingTeam: payload.bowling_team || "Bowling Team",
+    score: payload.score || null,
+    highlights,
+    createdAt: payload.created_at || null,
+  };
+
+  const base = Array.isArray(existing) ? existing : [];
+  const filtered = base.filter((item) => item.innings !== innings);
+  return [...filtered, normalized].sort((a, b) => a.innings - b.innings);
+}

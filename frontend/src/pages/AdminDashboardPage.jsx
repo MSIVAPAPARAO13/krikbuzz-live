@@ -14,10 +14,12 @@ import {
   sortMatchesForDisplay,
 } from "../features/matches/matchUtils.js";
 import SeoHead from "../seo/SeoHead.jsx";
+import { listAdminMatches } from "../services/api/adminService.js";
 import { listMatches } from "../services/api/matchesService.js";
 
 export default function AdminDashboardPage() {
   const [matches, setMatches] = useState([]);
+  const [adminMatchIdByCode, setAdminMatchIdByCode] = useState({});
   const [metaTotal, setMetaTotal] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
@@ -26,10 +28,22 @@ export default function AdminDashboardPage() {
     setLoading(true);
     setError(null);
     try {
-      const data = await listMatches({ limit: 100, offset: 0 });
+      const [data, adminData] = await Promise.all([
+        listMatches({ limit: 100, offset: 0 }),
+        listAdminMatches({ limit: 100, offset: 0 }).catch(() => null),
+      ]);
       const items = Array.isArray(data?.matches) ? data.matches : [];
       setMatches(items);
       setMetaTotal(typeof data?.meta?.total === "number" ? data.meta.total : items.length);
+      const idMap = {};
+      if (Array.isArray(adminData?.matches)) {
+        for (const am of adminData.matches) {
+          if (am?.id && Number.isInteger(am.match_id)) {
+            idMap[am.id] = am.match_id;
+          }
+        }
+      }
+      setAdminMatchIdByCode(idMap);
     } catch (err) {
       setError(err?.message || "Unable to load match overview.");
     } finally {
@@ -96,14 +110,27 @@ export default function AdminDashboardPage() {
       key: "actions",
       header: "Actions",
       align: "end",
-      render: (m) => (
-        <Link
-          to={`/matches/${encodeURIComponent(m.id)}`}
-          className="btn btn-kb-secondary btn-sm"
-        >
-          Match Centre
-        </Link>
-      ),
+      render: (m) => {
+        const numericId = adminMatchIdByCode[m.id];
+        return (
+          <div className="d-inline-flex flex-wrap justify-content-end gap-2">
+            {numericId && (
+              <Link
+                to={`/admin/matches/${numericId}`}
+                className="btn btn-kb-secondary btn-sm"
+              >
+                Manage
+              </Link>
+            )}
+            <Link
+              to={`/matches/${encodeURIComponent(m.id)}`}
+              className="btn btn-kb-secondary btn-sm"
+            >
+              Match Centre
+            </Link>
+          </div>
+        );
+      },
     },
   ];
 

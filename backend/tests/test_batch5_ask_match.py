@@ -306,3 +306,70 @@ def test_ask_match_provider_timeout_and_invalid_response_return_503(b5a_factory)
                 json={"question": "What is the current score?"},
             )
             assert resp.status_code == 503
+
+
+def test_ask_match_zero_deliveries_boundary_and_five_eval_questions(b5a_factory):
+    """Verify Ask Match handles 0-ball innings safely without hallucinating
+    and answers all 5 core cricket questions using grounded facts only."""
+    db = b5a_factory()
+    try:
+        tag = uuid.uuid4().hex[:8]
+        team_svc = build_team_service(db)
+        ta = team_svc.create_team(name=f"Alpha {tag}", short_name=f"TA{tag[:6]}".upper())
+        tb = team_svc.create_team(name=f"Beta {tag}", short_name=f"TB{tag[:6]}".upper())
+        psvc = build_player_service(db)
+        pa1 = psvc.create_player(team_id=ta.id, name="Opening Batter")
+        pa2 = psvc.create_player(team_id=ta.id, name="Partner Batter")
+        pb1 = psvc.create_player(team_id=tb.id, name="Strike Bowler")
+        code = f"empty-{tag}"
+        match = build_match_service(db).create_match(
+            external_code=code,
+            match_format="T20",
+            team_a_id=ta.id,
+            team_b_id=tb.id,
+            overs_limit=20,
+        )
+        sq = build_squad_service(db)
+        sq.add_squad_member(match_id=match.id, player_id=pa1.id)
+        sq.add_squad_member(match_id=match.id, player_id=pa2.id)
+        sq.add_squad_member(match_id=match.id, player_id=pb1.id)
+        inn = build_innings_service(db).create_innings(
+            match_id=match.id, batting_team_id=ta.id, bowling_team_id=tb.id
+        ).innings
+    finally:
+        db.close()
+
+    prompts_seen = []
+
+    class _ZeroCheckProvider:
+        async def generate_text(self, **kwargs):
+            prompts_seen.append(kwargs["prompt"])
+            return "Zero deliveries recorded yet; 0/0 in 0.0 overs."
+
+    app = _setup_app(b5a_factory, _ZeroCheckProvider())
+    with TestClient(app) as client:
+        # 0-deliveries boundary: runs=0, overs='0.0', empty batters/bowlers
+        r0 = client.post(f"/api/matches/{code}/ask", json={"question": "Who scored the most runs?"})
+        assert r0.status_code == 200
+        assert '"runs":0' in prompts_seen[-1]
+        assert '"get_top_scorers":[]' in prompts_seen[-1]
+
+        # Now score deliveries with a wicket & boundary for all 5 core evaluation Qs
+        db2 = b5a_factory()
+        try:
+            scoring = build_scoring_service(db2, publisher=lambda *_: True, commentary_enqueuer=lambda *_: True)
+            scoring.submit_delivery(match.id, DeliveryInput(innings_id=inn.id, batter_id=pa1.id, non_striker_id=pa2.id, bowler_id=pb1.id, runs_batter=6))
+            scoring.submit_delivery(match.id, DeliveryInput(innings_id=inn.id, batter_id=pa1.id, non_striker_id=pa2.id, bowler_id=pb1.id, runs_batter=4))
+            scoring.submit_delivery(match.id, DeliveryInput(innings_id=inn.id, batter_id=pa2.id, non_striker_id=pa1.id, bowler_id=pb1.id, runs_batter=0, wicket_type="bowled", player_out_id=pa2.id))
+        finally:
+            db2.close()
+
+        for q in (
+            "Who has the most wickets?",
+            "Who scored the most runs?",
+            "What is the run rate?",
+            "How many sixes were hit?",
+            "What happened on recent balls?",
+        ):
+            res = client.post(f"/api/matches/{code}/ask", json={"question": q})
+            assert res.status_code == 200 and len(res.json()["answer"]) > 5

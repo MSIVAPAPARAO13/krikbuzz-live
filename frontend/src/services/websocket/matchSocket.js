@@ -33,6 +33,7 @@ export class MatchWebSocketClient {
     onBall,
     onChatMessage,
     onCommentary,
+    onInningsSummary,
     onPredictionSettled,
     onLeaderboardUpdate,
     onServerStatus,
@@ -52,6 +53,7 @@ export class MatchWebSocketClient {
       onBall,
       onChatMessage,
       onCommentary,
+      onInningsSummary,
       onPredictionSettled,
       onLeaderboardUpdate,
       onServerStatus,
@@ -122,6 +124,9 @@ export class MatchWebSocketClient {
         break;
       case "ai_commentary":
         this.callbacks.onCommentary?.(payload);
+        break;
+      case "ai_innings_summary":
+        this.callbacks.onInningsSummary?.(payload);
         break;
       case "prediction_settled":
         this.callbacks.onPredictionSettled?.(payload);

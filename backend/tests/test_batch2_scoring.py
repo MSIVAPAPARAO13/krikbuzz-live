@@ -783,3 +783,51 @@ def test_scoreboard_fetches_only_participating_players_not_global_500(b2_session
     assert called["get_by_ids"] == [sorted([pa[0].id, pb[0].id])]
     assert sb.innings[0].batters[0].name == pa[0].name
     assert sb.innings[0].bowlers[0].name == pb[0].name
+
+
+def test_simulator_bounded_run_releases_lock_cleanly(b2_engine, monkeypatch):
+    """Run simulator for 2 bounded deliveries and confirm advisory lock is released cleanly."""
+    from sqlalchemy.orm import sessionmaker
+
+    SimSession = sessionmaker(bind=b2_engine, expire_on_commit=False)
+    seed_db = SimSession()
+    try:
+        team_a, team_b = _make_teams(seed_db)
+        pa = _make_players(seed_db, team_a, 3)
+        pb = _make_players(seed_db, team_b, 3)
+        match = _make_match(seed_db, team_a, team_b)
+        sim_code = match.external_code
+        _add_squad(seed_db, match.id, team_a, pa)
+        _add_squad(seed_db, match.id, team_b, pb)
+        _add_innings(seed_db, match.id, team_a.id, team_b.id)
+    finally:
+        seed_db.close()
+
+    from app.services.scoring_service import build_scoring_service
+
+    monkeypatch.setattr(
+        "app.services.simulator._open_lock_connection",
+        lambda: b2_engine.connect().execution_options(isolation_level="AUTOCOMMIT"),
+    )
+
+    def _build_test_sim_session():
+        s = SimSession()
+        return s, build_scoring_service(
+            s,
+            publisher=lambda *_: True,
+            commentary_enqueuer=lambda *_: True,
+            summary_enqueuer=lambda *_: True,
+        )
+
+    monkeypatch.setattr("app.services.simulator._build_service_in_session", _build_test_sim_session)
+
+    generated = run_demo_simulator(target_code=sim_code, max_deliveries=2, interval_seconds=0.0)
+    assert generated == 2
+
+    # Confirm advisory lock was released so a follow-up worker can acquire immediately
+    check_conn = b2_engine.connect().execution_options(isolation_level="AUTOCOMMIT")
+    try:
+        assert acquire_simulator_lock(check_conn, sim_code) is True
+        release_simulator_lock(check_conn, sim_code)
+    finally:
+        check_conn.close()

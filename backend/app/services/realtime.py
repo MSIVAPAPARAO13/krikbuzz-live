@@ -104,6 +104,16 @@ class SyncRedisBallPublisher:
 sync_ball_publisher = SyncRedisBallPublisher(get_settings().redis_url)
 
 
+class _PreparedPayload(dict):
+    """dict subclass caching one JSON serialization across all fan sockets."""
+
+    __slots__ = ("raw_json",)
+
+    def __init__(self, data: dict[str, Any], raw_json: str | None = None) -> None:
+        super().__init__(data)
+        self.raw_json = raw_json
+
+
 @dataclass(eq=False)
 class ClientHandle:
     """Bounded per-WebSocket outbound queue and disconnect signal."""
@@ -287,11 +297,24 @@ class RealtimeHub:
             self.connection_count(handle.match_code),
         )
 
-    def _broadcast_local(self, match_code: str, payload: dict[str, Any]) -> None:
+    def _broadcast_local(
+        self,
+        match_code: str,
+        payload: dict[str, Any],
+        *,
+        raw_json: str | None = None,
+    ) -> None:
         """Fan out a payload to local clients watching ``match_code``."""
         handles = list(self._connections.get(match_code, ()))
+        if not handles:
+            return
+        if isinstance(payload, _PreparedPayload):
+            prepared = payload
+        else:
+            serialized = raw_json if raw_json is not None else json.dumps(payload, separators=(",", ":"))
+            prepared = _PreparedPayload(payload, serialized)
         for handle in handles:
-            if not handle.enqueue(payload):
+            if not handle.enqueue(prepared):
                 logger.warning(
                     "Disconnecting slow WebSocket client on match '%s' (queue limit=%d).",
                     match_code,
@@ -304,7 +327,7 @@ class RealtimeHub:
     def _notify_all_clients(self, control_payload: dict[str, Any]) -> None:
         """Push a control message (_status / _resync) to all active clients."""
         for match_code in list(self._connections.keys()):
-            self._broadcast_local(match_code, control_payload)
+            self._broadcast_local(match_code, control_payload, raw_json="")
 
     async def force_disconnect_pubsub_for_test(self) -> None:
         """Test helper: drop the underlying Pub/Sub socket to exercise reconnect recovery."""
@@ -381,7 +404,7 @@ class RealtimeHub:
 
                     message = await pubsub.get_message(
                         ignore_subscribe_messages=False,
-                        timeout=0.05,
+                        timeout=0.25,
                     )
                     if message is None:
                         if self._subscribed_channels and (
@@ -389,7 +412,7 @@ class RealtimeHub:
                         ):
                             raise ConnectionError("Redis Pub/Sub connection lost")
                         idle_polls += 1
-                        if idle_polls >= 40:
+                        if idle_polls >= 8:
                             idle_polls = 0
                             await self._redis.client.ping()
                         continue
@@ -413,7 +436,7 @@ class RealtimeHub:
                             continue
                         match_code = _match_code_from_channel(ch, self._channel_prefix)
                         if match_code and isinstance(payload, dict):
-                            self._broadcast_local(match_code, payload)
+                            self._broadcast_local(match_code, payload, raw_json=raw)
 
             except asyncio.CancelledError:
                 break

@@ -190,6 +190,7 @@ class ScoringService:
         prediction_repository: Optional[PredictionRepository] = None,
         publisher: Optional[Callable[[str, dict[str, Any]], bool]] = None,
         commentary_enqueuer: Optional[Callable[[int, str, int], bool]] = None,
+        summary_enqueuer: Optional[Callable[[int, str, int, int], bool]] = None,
     ) -> None:
         self._session = session
         self._balls = ball_repository
@@ -200,6 +201,7 @@ class ScoringService:
         self._predictions = prediction_repository or PredictionRepository(session)
         self._publisher = publisher
         self._commentary_enqueuer = commentary_enqueuer
+        self._summary_enqueuer = summary_enqueuer
 
     # ------------------------------------------------------------------
     # helpers
@@ -291,10 +293,29 @@ class ScoringService:
                 type(exc).__name__,
             )
 
-    def _check_and_complete_innings(self, match: Match, innings: Innings) -> None:
+    def _enqueue_innings_summary(self, match: Match, innings: Innings) -> None:
+        """Queue async 3-highlight AI summary only after innings completion commits."""
+        if self._summary_enqueuer is None or not match.external_code:
+            return
+        try:
+            self._summary_enqueuer(
+                match.id,
+                match.external_code,
+                innings.id,
+                innings.innings_no,
+            )
+        except Exception as exc:
+            logger.warning(
+                "Innings summary enqueue failed for match '%s' innings=%d (%s).",
+                match.external_code,
+                innings.innings_no,
+                type(exc).__name__,
+            )
+
+    def _check_and_complete_innings(self, match: Match, innings: Innings) -> bool:
         """Transition innings.status to 'completed' when cricket end conditions hold."""
         if innings.status == "completed":
-            return
+            return False
         agg = self._balls.innings_aggregate(innings.id)
         all_out = agg["wickets"] >= 10
         overs_done = (
@@ -306,6 +327,8 @@ class ScoringService:
         if all_out or overs_done or target_chased:
             innings.status = "completed"
             self._session.flush()
+            return True
+        return False
 
     def _settle_predictions(self, match: Match, innings: Innings) -> None:
         """Settle eligible overs in an isolated transaction after ball commit.
@@ -383,13 +406,15 @@ class ScoringService:
                 commentary=delivery.commentary,
             )
             self._predictions.lock_open_for_over(innings.id, over_number)
-            self._check_and_complete_innings(match, innings)
+            innings_completed = self._check_and_complete_innings(match, innings)
             self._session.commit()
         except Exception:
             self._session.rollback()
             raise
         self._publish_committed_event(match, innings, ball)
         self._enqueue_commentary(match, ball)
+        if innings_completed:
+            self._enqueue_innings_summary(match, innings)
         self._settle_predictions(match, innings)
         return DeliveryResult(ball=ball, innings=innings, match=match)
 
@@ -443,13 +468,15 @@ class ScoringService:
                 player_out_id=None,
                 fielder_id=None,
             )
-            self._check_and_complete_innings(match, innings)
+            innings_completed = self._check_and_complete_innings(match, innings)
             self._session.commit()
         except Exception:
             self._session.rollback()
             raise
         self._publish_committed_event(match, innings, ball)
         self._enqueue_commentary(match, ball)
+        if innings_completed:
+            self._enqueue_innings_summary(match, innings)
         self._settle_predictions(match, innings)
         return DeliveryResult(ball=ball, innings=innings, match=match)
 
@@ -597,6 +624,7 @@ def build_scoring_service(
     session: Session,
     publisher: Optional[Callable[[str, dict[str, Any]], bool]] = None,
     commentary_enqueuer: Optional[Callable[[int, str, int], bool]] = None,
+    summary_enqueuer: Optional[Callable[[int, str, int, int], bool]] = None,
 ) -> ScoringService:
     if publisher is None:
         from app.services.realtime import sync_ball_publisher
@@ -606,6 +634,8 @@ def build_scoring_service(
         from app.services.commentary_service import sync_commentary_enqueuer
 
         commentary_enqueuer = sync_commentary_enqueuer.enqueue
+        if summary_enqueuer is None:
+            summary_enqueuer = sync_commentary_enqueuer.enqueue_innings_summary
     return ScoringService(
         session=session,
         ball_repository=BallRepository(session),
@@ -616,4 +646,5 @@ def build_scoring_service(
         prediction_repository=PredictionRepository(session),
         publisher=publisher,
         commentary_enqueuer=commentary_enqueuer,
+        summary_enqueuer=summary_enqueuer,
     )

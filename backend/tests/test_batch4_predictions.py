@@ -795,3 +795,54 @@ def test_ws_prediction_and_leaderboard_broadcast_and_redis_failure_safety(b4_fac
         assert lb2.entries[0].points == 10
     finally:
         db.close()
+
+
+def test_get_my_predictions_returns_only_requesting_fan_predictions_and_blocks_admin(b4_factory):
+    """GET /api/matches/{code}/predictions restores locked predictions after reload cleanly."""
+    fx = _seed_match(b4_factory)
+    fan_a, headers_a = _create_user(b4_factory, role="fan", name="Fan A")
+    fan_b, headers_b = _create_user(b4_factory, role="fan", name="Fan B")
+    _, admin_headers = _create_user(b4_factory, role="admin", name="Admin User")
+
+    app = _configure_app(b4_factory)
+    with TestClient(app) as client:
+        assert client.get(f"/api/matches/{fx['code']}/predictions").status_code == 401
+        assert (
+            client.get(f"/api/matches/{fx['code']}/predictions", headers=admin_headers).status_code
+            == 403
+        )
+        assert (
+            client.get("/api/matches/missing-code/predictions", headers=headers_a).status_code
+            == 404
+        )
+
+        # Submit predictions for Fan A (over 1) and Fan B (over 2)
+        p_a = client.post(
+            f"/api/matches/{fx['code']}/predictions",
+            headers=headers_a,
+            json={"innings": 1, "over": 1, "bucket": "6-10"},
+        )
+        assert p_a.status_code == 201
+        _delivery(b4_factory, fx, runs=1)
+        p_b = client.post(
+            f"/api/matches/{fx['code']}/predictions",
+            headers=headers_b,
+            json={"innings": 1, "over": 2, "bucket": "0-5"},
+        )
+        assert p_b.status_code == 201
+
+        res_a = client.get(f"/api/matches/{fx['code']}/predictions", headers=headers_a)
+        assert res_a.status_code == 200
+        assert res_a.json()["predictions"] == [
+            {
+                "innings": 1,
+                "over": 1,
+                "bucket": "6-10",
+                "status": "locked",
+                "points": 0,
+                "actual_bucket": None,
+            }
+        ]
+        res_b = client.get(f"/api/matches/{fx['code']}/predictions", headers=headers_b)
+        assert res_b.status_code == 200
+        assert [p["over"] for p in res_b.json()["predictions"]] == [2]

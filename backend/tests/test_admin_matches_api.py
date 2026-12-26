@@ -25,6 +25,7 @@ from sqlalchemy.orm import sessionmaker
 from app.api.deps import (
     get_auth_service,
     get_match_service,
+    get_player_service,
     get_team_service,
     get_user_repository,
 )
@@ -35,6 +36,7 @@ from app.models import Match, User
 from app.repositories import UserRepository
 from app.services.auth_service import build_auth_service
 from app.services.match_service import build_match_service
+from app.services.player_service import build_player_service
 from app.services.team_service import build_team_service
 
 TEST_DB_NAME = "krikbuzz_admin_matches_test"
@@ -98,11 +100,13 @@ def session(admin_matches_engine, monkeypatch):
     db = factory()
     app.dependency_overrides[get_match_service] = lambda: build_match_service(db)
     app.dependency_overrides[get_team_service] = lambda: build_team_service(db)
+    app.dependency_overrides[get_player_service] = lambda: build_player_service(db)
     app.dependency_overrides[get_auth_service] = lambda: build_auth_service(db)
     app.dependency_overrides[get_user_repository] = lambda: UserRepository(db)
     yield db
     app.dependency_overrides.pop(get_match_service, None)
     app.dependency_overrides.pop(get_team_service, None)
+    app.dependency_overrides.pop(get_player_service, None)
     app.dependency_overrides.pop(get_auth_service, None)
     app.dependency_overrides.pop(get_user_repository, None)
     db.rollback()
@@ -474,3 +478,94 @@ async def test_public_listing_and_health_remain_unaffected(client, session):
         },
     )
     assert signup.status_code == 201 and "token" in signup.json()
+
+
+async def test_admin_list_matches_and_team_player_endpoints(client, session):
+    admin = _admin_headers(session)
+    fan = _fan_headers(session)
+
+    # RBAC: fan -> 403, unauthenticated -> 401
+    for path in ("/api/admin/matches", "/api/admin/teams", "/api/admin/players"):
+        assert (await client.get(path)).status_code == 401
+        assert (await client.get(path, headers=fan)).status_code == 403
+
+    assert (
+        await client.post(
+            "/api/admin/teams",
+            json={"name": "Unauthorized XI", "short_name": "UXI"},
+            headers=fan,
+        )
+    ).status_code == 403
+
+    # Create two teams via admin API
+    tag = uuid.uuid4().hex[:6]
+    t1 = await client.post(
+        "/api/admin/teams",
+        json={"name": f"Titans {tag}", "short_name": f"T{tag[:4].upper()}"},
+        headers=admin,
+    )
+    assert t1.status_code == 201
+    team1 = t1.json()
+
+    t2 = await client.post(
+        "/api/admin/teams",
+        json={"name": f"Strikers {tag}", "short_name": f"S{tag[:4].upper()}"},
+        headers=admin,
+    )
+    assert t2.status_code == 201
+    team2 = t2.json()
+
+    dup_team = await client.post(
+        "/api/admin/teams",
+        json={"name": team1["name"], "short_name": "ZZZ99"},
+        headers=admin,
+    )
+    assert dup_team.status_code == 409
+
+    listed_teams = await client.get("/api/admin/teams", headers=admin)
+    assert listed_teams.status_code == 200
+    assert {t["id"] for t in listed_teams.json()["teams"]}.issuperset(
+        {team1["id"], team2["id"]}
+    )
+
+    # Create players for team1
+    p1 = await client.post(
+        "/api/admin/players",
+        json={"team_id": team1["id"], "name": f"Player One {tag}", "role": "batter"},
+        headers=admin,
+    )
+    assert p1.status_code == 201
+    assert (
+        await client.post(
+            "/api/admin/players",
+            json={"team_id": team1["id"], "name": f"Player One {tag}"},
+            headers=admin,
+        )
+    ).status_code == 409
+
+    listed_players = await client.get(
+        f"/api/admin/players?team_id={team1['id']}", headers=admin
+    )
+    assert listed_players.status_code == 200
+    assert [p["id"] for p in listed_players.json()["players"]] == [p1.json()["id"]]
+
+    # Create match using the new teams and verify GET /api/admin/matches exposes integer match_id
+    code = f"adm-{tag}"
+    created = await client.post(
+        CREATE_URL,
+        json={
+            "external_code": code,
+            "format": "T20",
+            "status": "scheduled",
+            "team_a_id": team1["id"],
+            "team_b_id": team2["id"],
+            "overs_limit": 20,
+        },
+        headers=admin,
+    )
+    assert created.status_code == 201
+
+    admin_list = await client.get(CREATE_URL, headers=admin)
+    assert admin_list.status_code == 200
+    row = next((m for m in admin_list.json()["matches"] if m["id"] == code), None)
+    assert row is not None and isinstance(row["match_id"], int) and row["match_id"] >= 1

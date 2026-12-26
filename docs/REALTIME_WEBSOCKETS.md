@@ -35,13 +35,18 @@ GET /ws?matchId={external_code}&since={sequence}
 1. **`ball`** (advances client replay `since` sequence):
    - Includes `"type": "ball"`, `"seq": <int>`, `"match_id": "<external_code>"`, `"event": "delivery" | "penalty"`, and the corresponding `"delivery"` or `"penalty"` payload matching `GET /api/matches/{external_code}/balls`.
 2. **`ai_commentary`** (non-ball; does not alter replay `since`):
-   - Triggered asynchronously after a committed delivery via `CommentaryWorker` (`match_id`, `sequence_no`, `text`, `created_at`).
-3. **`prediction_settled`** & **`leaderboard_update`** (non-ball):
+   - Triggered asynchronously after a committed delivery via `CommentaryWorker` (`match_id`, `sequence_no`, `text`, `created_at`), persisted to `balls.commentary`, and attached onto the live ball feed.
+3. **`ai_innings_summary`** (non-ball; does not alter replay `since`):
+   - Triggered asynchronously when an innings transitions to `completed` (`ScoringService`), emitting 3 factual highlights (`match_id`, `innings`, `batting_team`, `score`, `highlights`, `created_at`).
+4. **`prediction_settled`** & **`leaderboard_update`** (non-ball):
    - Emitted after an over completes and predictions settle (`10` exact / `3` adjacent / `0` miss), updating fan scores and live standings.
-4. **`chat_message`** (non-ball):
+5. **`chat_message`** (non-ball):
    - Emitted after PostgreSQL commit of an AI-moderated fan message (`message_id`, `match_id`, `user`, `text`, `created_at`).
 
-## Reconnection & Bounded Queue Protection
+## Performance & Bounded Queue Protection
+
+- **Zero-Duplicate Serialization (`backend/app/services/realtime.py`, `backend/app/api/ws.py`)**:
+  - `RealtimeHub._broadcast_local` preserves/caches one JSON serialization per broadcast across all local sockets (`websocket.send_text(raw_json)`), avoiding repeated per-client `json.dumps()` overhead during multi-client fan-out.
 
 - **Frontend (`frontend/src/hooks/useMatchWebSocket.js`, `frontend/src/services/websocket/matchSocket.js`)**:
   - Connects once per match detail page and cleans up on unmount or match change.

@@ -30,7 +30,12 @@ from app.repositories import (
 )
 from app.schemas.common import PaginationMeta
 from app.schemas.leaderboard import LeaderboardEntry, LeaderboardResponse
-from app.schemas.prediction import PredictionPublic, from_db_bucket, to_db_bucket
+from app.schemas.prediction import (
+    PredictionListResponse,
+    PredictionPublic,
+    from_db_bucket,
+    to_db_bucket,
+)
 from app.services.errors import DuplicatePredictionError, NotFoundError
 
 logger = logging.getLogger(__name__)
@@ -350,6 +355,18 @@ class PredictionService:
                 page_size=limit,
                 total=total,
             ),
+        )
+
+    def get_user_predictions(
+        self, *, user_id: int, external_code: str
+    ) -> PredictionListResponse:
+        """Return all predictions submitted by ``user_id`` for active match ``external_code``."""
+        match = self._matches.get_by_external_code(external_code)
+        if match is None:
+            raise NotFoundError("match", external_code)
+        rows = self._predictions.list_by_user_and_match(user_id, match.id)
+        return PredictionListResponse(
+            predictions=[self._to_public(pred, inn_no) for pred, inn_no in rows]
         )
 
 

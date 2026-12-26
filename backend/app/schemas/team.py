@@ -29,3 +29,10 @@ class TeamCreate(BaseModel):
             raise ValueError("value must not be empty or whitespace-only")
         return trimmed
 
+
+class TeamListResponse(ORMModel):
+    """Envelope for admin team directory."""
+
+    teams: list[TeamPublic]
+    total: int = Field(ge=0)
+

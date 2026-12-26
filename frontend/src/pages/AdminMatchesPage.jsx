@@ -30,7 +30,10 @@ import {
 import SeoHead from "../seo/SeoHead.jsx";
 import {
   createMatch,
+  createTeam,
   getAdminMatch,
+  listAdminMatches,
+  listAdminTeams,
   listMatchSquad,
   simulateDelivery,
 } from "../services/api/adminService.js";
@@ -43,6 +46,8 @@ export default function AdminMatchesPage() {
 
   // Directory state
   const [matches, setMatches] = useState([]);
+  const [adminMatchIdByCode, setAdminMatchIdByCode] = useState({});
+  const [dbTeams, setDbTeams] = useState([]);
   const [metaTotal, setMetaTotal] = useState(null);
   const [loadingList, setLoadingList] = useState(true);
   const [listError, setListError] = useState(null);
@@ -71,6 +76,14 @@ export default function AdminMatchesPage() {
   const [isCreating, setIsCreating] = useState(false);
   const createInFlightRef = useRef(false);
 
+  // Inline create team state
+  const [showTeamCreator, setShowTeamCreator] = useState(false);
+  const [newTeamName, setNewTeamName] = useState("");
+  const [newTeamShort, setNewTeamShort] = useState("");
+  const [teamCreateError, setTeamCreateError] = useState(null);
+  const [teamCreateSuccess, setTeamCreateSuccess] = useState(null);
+  const [isCreatingTeam, setIsCreatingTeam] = useState(false);
+
   // Admin match detail + squad editor (requires internal integer match_id)
   const [matchIdInput, setMatchIdInput] = useState(routeMatchId || "");
   const [matchIdError, setMatchIdError] = useState(null);
@@ -93,10 +106,27 @@ export default function AdminMatchesPage() {
     setLoadingList(true);
     setListError(null);
     try {
-      const data = await listMatches({ limit: 100, offset: 0 });
+      const [data, adminData, teamsData] = await Promise.all([
+        listMatches({ limit: 100, offset: 0 }),
+        listAdminMatches({ limit: 100, offset: 0 }).catch(() => null),
+        listAdminTeams({ limit: 100, offset: 0 }).catch(() => null),
+      ]);
       const items = Array.isArray(data?.matches) ? data.matches : [];
       setMatches(items);
       setMetaTotal(typeof data?.meta?.total === "number" ? data.meta.total : items.length);
+
+      const idMap = {};
+      if (Array.isArray(adminData?.matches)) {
+        for (const am of adminData.matches) {
+          if (am?.id && Number.isInteger(am.match_id)) {
+            idMap[am.id] = am.match_id;
+          }
+        }
+      }
+      setAdminMatchIdByCode(idMap);
+      if (Array.isArray(teamsData?.teams)) {
+        setDbTeams(teamsData.teams);
+      }
     } catch (err) {
       setListError(err?.message || "Unable to load matches.");
     } finally {
@@ -193,7 +223,61 @@ export default function AdminMatchesPage() {
       }),
     [sortedMatches, searchQuery, statusFilter, formatFilter]
   );
-  const knownTeams = useMemo(() => extractKnownTeamsFromMatches(matches), [matches]);
+  const knownTeams = useMemo(() => {
+    const merged = new Map();
+    for (const t of extractKnownTeamsFromMatches(matches)) {
+      merged.set(t.id, t);
+    }
+    for (const t of dbTeams) {
+      if (t && Number.isInteger(t.id) && t.name) {
+        merged.set(t.id, t);
+      }
+    }
+    return Array.from(merged.values()).sort((a, b) => a.id - b.id);
+  }, [matches, dbTeams]);
+
+  const handleCreateTeam = async (event) => {
+    event.preventDefault();
+    if (isCreatingTeam) return;
+    const trimmedName = newTeamName.trim();
+    const trimmedShort = newTeamShort.trim().toUpperCase();
+    if (!trimmedName || !trimmedShort) {
+      setTeamCreateError("Team name and short code (e.g. IND) are both required.");
+      return;
+    }
+    setTeamCreateError(null);
+    setTeamCreateSuccess(null);
+    setIsCreatingTeam(true);
+    try {
+      const createdTeam = await createTeam({
+        name: trimmedName,
+        short_name: trimmedShort,
+      });
+      setDbTeams((prev) =>
+        [...prev.filter((t) => t.id !== createdTeam.id), createdTeam].sort(
+          (a, b) => a.id - b.id
+        )
+      );
+      setCreateDraft((prev) => {
+        if (!prev.team_a_id) {
+          return { ...prev, team_a_id: String(createdTeam.id) };
+        }
+        if (!prev.team_b_id && String(createdTeam.id) !== String(prev.team_a_id)) {
+          return { ...prev, team_b_id: String(createdTeam.id) };
+        }
+        return prev;
+      });
+      setTeamCreateSuccess(
+        `Team "${createdTeam.name}" (${createdTeam.short_name}, ID #${createdTeam.id}) created.`
+      );
+      setNewTeamName("");
+      setNewTeamShort("");
+    } catch (err) {
+      setTeamCreateError(err?.message || "Unable to create team.");
+    } finally {
+      setIsCreatingTeam(false);
+    }
+  };
 
   const hasActiveFilters =
     searchQuery.trim().length > 0 || statusFilter !== "all" || formatFilter !== "all";
@@ -327,25 +411,36 @@ export default function AdminMatchesPage() {
       key: "actions",
       header: "Actions",
       align: "end",
-      render: (m) => (
-        <div className="d-inline-flex flex-wrap justify-content-end gap-2">
-          <Link
-            to={`/matches/${encodeURIComponent(m.id)}`}
-            className="btn btn-kb-secondary btn-sm"
-          >
-            Match Centre
-          </Link>
-          <SecondaryButton
-            type="button"
-            className="btn-sm d-inline-flex align-items-center gap-1"
-            onClick={() => setSimTargetCode(m.id)}
-            aria-label={`Simulate 1 delivery for ${m.id}`}
-          >
-            <Play size={13} aria-hidden="true" />
-            <span>Simulate</span>
-          </SecondaryButton>
-        </div>
-      ),
+      render: (m) => {
+        const numericId = adminMatchIdByCode[m.id];
+        return (
+          <div className="d-inline-flex flex-wrap justify-content-end gap-2">
+            {numericId && (
+              <Link
+                to={`/admin/matches/${numericId}`}
+                className="btn btn-kb-secondary btn-sm"
+              >
+                Manage
+              </Link>
+            )}
+            <Link
+              to={`/matches/${encodeURIComponent(m.id)}`}
+              className="btn btn-kb-secondary btn-sm"
+            >
+              Match Centre
+            </Link>
+            <SecondaryButton
+              type="button"
+              className="btn-sm d-inline-flex align-items-center gap-1"
+              onClick={() => setSimTargetCode(m.id)}
+              aria-label={`Simulate 1 delivery for ${m.id}`}
+            >
+              <Play size={13} aria-hidden="true" />
+              <span>Simulate</span>
+            </SecondaryButton>
+          </div>
+        );
+      },
     },
   ];
 
@@ -395,23 +490,101 @@ export default function AdminMatchesPage() {
           aria-labelledby="create-match-heading"
           className="kb-card p-3 p-md-4 mb-4"
         >
-          <h2 id="create-match-heading" className="kb-section-title mb-1">
-            Create New Match
-          </h2>
+          <div className="d-flex flex-wrap align-items-center justify-content-between gap-2 mb-1">
+            <h2 id="create-match-heading" className="kb-section-title mb-0">
+              Create New Match
+            </h2>
+            <SecondaryButton
+              type="button"
+              className="btn-sm"
+              onClick={() => setShowTeamCreator((prev) => !prev)}
+            >
+              {showTeamCreator ? "Hide New Team" : "+ Create New Team"}
+            </SecondaryButton>
+          </div>
           <p className="text-muted small mb-3">
-            Requires a unique external match code and two distinct existing team IDs.
+            Select two distinct teams (or create new teams first) and provide a unique external match code.
           </p>
 
+          {showTeamCreator && (
+            <form
+              onSubmit={handleCreateTeam}
+              className="border rounded p-3 bg-light mb-3"
+              aria-label="Create new cricket team"
+            >
+              <div className="small fw-semibold mb-2">Register New Team</div>
+              {teamCreateError && (
+                <div className="mb-2">
+                  <ErrorMessage title="Could not create team" message={teamCreateError} />
+                </div>
+              )}
+              {teamCreateSuccess && (
+                <div className="alert alert-success small py-2 mb-2" role="status">
+                  {teamCreateSuccess}
+                </div>
+              )}
+              <div className="row g-2 align-items-end">
+                <div className="col-12 col-md-5">
+                  <label htmlFor="new-team-name" className="form-label small fw-medium mb-1">
+                    Team name
+                  </label>
+                  <input
+                    id="new-team-name"
+                    type="text"
+                    maxLength={100}
+                    className="form-control form-control-sm"
+                    value={newTeamName}
+                    onChange={(e) => setNewTeamName(e.target.value)}
+                    placeholder="e.g. Mumbai Mavericks"
+                    disabled={isCreatingTeam}
+                  />
+                </div>
+                <div className="col-12 col-md-4">
+                  <label htmlFor="new-team-short" className="form-label small fw-medium mb-1">
+                    Short code
+                  </label>
+                  <input
+                    id="new-team-short"
+                    type="text"
+                    maxLength={10}
+                    className="form-control form-control-sm"
+                    value={newTeamShort}
+                    onChange={(e) => setNewTeamShort(e.target.value)}
+                    placeholder="e.g. MMV"
+                    disabled={isCreatingTeam}
+                  />
+                </div>
+                <div className="col-12 col-md-3 d-grid">
+                  <PrimaryButton type="submit" className="btn-sm" disabled={isCreatingTeam}>
+                    {isCreatingTeam ? "Saving..." : "Add Team"}
+                  </PrimaryButton>
+                </div>
+              </div>
+            </form>
+          )}
+
           {createSuccess && (
-            <div className="alert alert-success small mb-3" role="status">
-              Match <strong>{createSuccess.id}</strong> ({createSuccess.team_a?.short_name} vs{" "}
-              {createSuccess.team_b?.short_name}) created.{" "}
-              <Link
-                to={`/matches/${encodeURIComponent(createSuccess.id)}`}
-                className="fw-semibold"
-              >
-                Open Match Centre
-              </Link>
+            <div className="alert alert-success small mb-3 d-flex flex-wrap align-items-center justify-content-between gap-2" role="status">
+              <span>
+                Match <strong>{createSuccess.id}</strong> ({createSuccess.team_a?.short_name} vs{" "}
+                {createSuccess.team_b?.short_name}) created.
+              </span>
+              <span className="d-inline-flex flex-wrap gap-2">
+                {adminMatchIdByCode[createSuccess.id] && (
+                  <Link
+                    to={`/admin/matches/${adminMatchIdByCode[createSuccess.id]}`}
+                    className="fw-semibold"
+                  >
+                    Manage Squads &amp; Innings (#{adminMatchIdByCode[createSuccess.id]})
+                  </Link>
+                )}
+                <Link
+                  to={`/matches/${encodeURIComponent(createSuccess.id)}`}
+                  className="fw-semibold"
+                >
+                  Open Match Centre
+                </Link>
+              </span>
             </div>
           )}
 

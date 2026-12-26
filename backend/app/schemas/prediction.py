@@ -52,3 +52,9 @@ class PredictionPublic(BaseModel):
     status: PredictionStatus
     points: int = Field(default=0, ge=0, le=10)
     actual_bucket: PredictionBucket | None = None
+
+
+class PredictionListResponse(BaseModel):
+    """Collection of the authenticated fan's predictions for a match."""
+
+    predictions: list[PredictionPublic]

@@ -97,7 +97,15 @@ def _parse_since(raw_since: str | None) -> int | None:
     return value
 
 
+_DEFAULT_WEBSOCKET_SEND_JSON = WebSocket.send_json
+
+
 async def _send_json_safe(websocket: WebSocket, payload: dict[str, Any]) -> None:
+    raw_json = getattr(payload, "raw_json", None)
+    send_json_fn = getattr(websocket, "send_json", None)
+    if raw_json and getattr(send_json_fn, "__func__", None) is _DEFAULT_WEBSOCKET_SEND_JSON:
+        await asyncio.wait_for(websocket.send_text(raw_json), timeout=SEND_TIMEOUT_SECONDS)
+        return
     await asyncio.wait_for(websocket.send_json(payload), timeout=SEND_TIMEOUT_SECONDS)
 
 
@@ -288,6 +296,7 @@ async def match_balls_ws(
                 "leaderboard_update",
                 "chat_message",
                 "ai_commentary",
+                "ai_innings_summary",
             }:
                 await send_locked(ctrl)
 
@@ -406,6 +415,7 @@ async def match_balls_ws(
                     "leaderboard_update",
                     "chat_message",
                     "ai_commentary",
+                    "ai_innings_summary",
                 }:
                     await send_locked(item)
 

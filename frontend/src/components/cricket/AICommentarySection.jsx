@@ -3,8 +3,9 @@ import { Sparkles } from "lucide-react";
 import { formatTimeLabel } from "../../features/matches/communityUtils.js";
 import EmptyState from "../feedback/EmptyState.jsx";
 
-export default function AICommentarySection({ items }) {
+export default function AICommentarySection({ items, inningsSummaries = [] }) {
   const rows = Array.isArray(items) ? items : [];
+  const summaries = Array.isArray(inningsSummaries) ? inningsSummaries : [];
 
   return (
     <section aria-labelledby="ai-commentary-heading" className="kb-card p-3 p-md-4">
@@ -24,6 +25,33 @@ export default function AICommentarySection({ items }) {
           {rows.length} {rows.length === 1 ? "note" : "notes"}
         </span>
       </div>
+
+      {summaries.length > 0 && (
+        <div className="d-flex flex-column gap-2 mb-3" aria-label="Innings AI summaries">
+          {summaries.map((summary) => (
+            <div
+              key={`summary-${summary.innings}`}
+              className="border border-success-subtle rounded p-3 bg-success-subtle bg-opacity-25"
+            >
+              <div className="d-flex flex-wrap align-items-center justify-content-between gap-2 mb-2">
+                <span className="badge text-bg-success kb-tabular">
+                  Innings {summary.innings} Summary
+                </span>
+                {summary.score && (
+                  <span className="small fw-semibold text-body kb-tabular">
+                    {summary.battingTeam}: {summary.score.runs}/{summary.score.wickets} ({summary.score.overs} ov)
+                  </span>
+                )}
+              </div>
+              <ul className="small text-body mb-0 ps-3 d-flex flex-column gap-1">
+                {summary.highlights.map((line, idx) => (
+                  <li key={idx}>{line}</li>
+                ))}
+              </ul>
+            </div>
+          ))}
+        </div>
+      )}
 
       {rows.length === 0 ? (
         <EmptyState

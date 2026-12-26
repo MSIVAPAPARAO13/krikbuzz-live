@@ -371,3 +371,153 @@ def test_commentary_redis_failure_does_not_fail_scoring(b5k_factory):
             db.close()
     finally:
         bad_enqueuer.close()
+
+
+async def test_innings_completion_enqueues_grounded_summary_with_3_highlights_and_saves_ball_commentary(
+    b5k_factory, monkeypatch
+):
+    fx = _seed_match(b5k_factory)
+    db = b5k_factory()
+    # Set overs_limit=1 so 6th legal ball completes innings 1 cleanly
+    fx["match_obj"] = db.merge(fx["match"])
+    fx["match_obj"].overs_limit = 1
+    db.commit()
+
+    enqueued_summaries = []
+    published = []
+
+    class _StubProvider:
+        async def generate_text(self, **kwargs):
+            if "summarizing this completed innings" in kwargs.get("prompt", ""):
+                return (
+                    "- Coastal finished on 10/0 after 1.0 overs.\n"
+                    "- Batter 1 scored an unbeaten 10 off 6 deliveries.\n"
+                    "- Bowler 1 conceded 10 runs without taking a wicket."
+                )
+            return "Clean strike down the ground."
+
+    def _spy_summary_enq(match_id, code, innings_id, innings_no):
+        enqueued_summaries.append((match_id, code, innings_id, innings_no))
+        return True
+
+    svc = build_scoring_service(
+        db,
+        publisher=lambda *_: True,
+        commentary_enqueuer=lambda *_: True,
+        summary_enqueuer=_spy_summary_enq,
+    )
+    last_res = None
+    for idx in range(6):
+        runs = 4 if idx == 5 else (2 if idx == 2 else 1)
+        last_res = svc.submit_delivery(
+            fx["match"].id,
+            DeliveryInput(
+                innings_id=fx["inn"].id,
+                batter_id=fx["pa"][0].id,
+                non_striker_id=fx["pa"][1].id,
+                bowler_id=fx["pb"][0].id,
+                runs_batter=runs,
+            ),
+        )
+        # No summary before final ball of the innings
+        if idx < 5:
+            assert enqueued_summaries == []
+
+    # 6th legal ball completed the 1-over innings and enqueued exactly 1 summary job
+    assert last_res.innings.status == "completed"
+    assert len(enqueued_summaries) == 1
+    assert enqueued_summaries[0][3] == 1
+    db.close()
+
+    async def _pub(code, payload):
+        published.append((code, payload))
+        return True
+
+    mgr = RedisConnectionManager(get_settings().redis_url)
+    await mgr.connect()
+    cfg = Settings(ai_max_retries=1)
+    worker = CommentaryWorker(
+        session_factory=b5k_factory,
+        redis_client_provider=lambda: mgr.client,
+        publisher=_pub,
+        commentary_service=AICommentaryService(provider=_StubProvider(), settings=cfg),
+        settings=cfg,
+    )
+    try:
+        # Process delivery commentary AND verify it persists into PostgreSQL balls.commentary
+        ok_ball = await worker.process_job(
+            {
+                "kind": "delivery",
+                "match_id": fx["match"].id,
+                "external_code": fx["code"],
+                "sequence_no": last_res.ball.sequence_no,
+            }
+        )
+        assert ok_ball is True
+        verify_db = b5k_factory()
+        try:
+            saved_ball = verify_db.scalar(
+                select(Ball).where(Ball.id == last_res.ball.id)
+            )
+            assert saved_ball is not None
+            assert saved_ball.commentary == "Clean strike down the ground."
+        finally:
+            verify_db.close()
+
+        # Process innings summary job -> publishes 3-highlight ai_innings_summary
+        ok_sum = await worker.process_job(
+            {
+                "kind": "innings_summary",
+                "match_id": fx["match"].id,
+                "external_code": fx["code"],
+                "innings_id": fx["inn"].id,
+                "innings_no": 1,
+            }
+        )
+        assert ok_sum is True
+        sum_events = [p for _, p in published if p.get("type") == "ai_innings_summary"]
+        assert len(sum_events) == 1
+        assert sum_events[0]["innings"] == 1
+        assert sum_events[0]["score"]["runs"] == 10
+        assert len(sum_events[0]["highlights"]) == 3
+    finally:
+        await mgr.close()
+
+
+async def test_innings_summary_failure_never_blocks_scoring_and_deduplicates_enqueue(b5k_factory):
+    fx = _seed_match(b5k_factory)
+
+    class _DownProvider:
+        async def generate_text(self, **kwargs):
+            raise ServiceUnavailableError("Gemini down")
+
+    q_key = f"krikbuzz:test:sumqueue:{uuid.uuid4().hex[:8]}"
+    enqueuer = SyncCommentaryEnqueuer(get_settings().redis_url, queue_key=q_key)
+    try:
+        # Enqueuing twice for same innings deduplicates to 1 job
+        assert enqueuer.enqueue_innings_summary(fx["match"].id, fx["code"], fx["inn"].id, 1) is True
+        assert enqueuer.enqueue_innings_summary(fx["match"].id, fx["code"], fx["inn"].id, 1) is False
+
+        worker = CommentaryWorker(
+            session_factory=b5k_factory,
+            redis_client_provider=lambda: None,
+            publisher=lambda *_: True,
+            commentary_service=AICommentaryService(provider=_DownProvider(), settings=Settings(ai_max_retries=1)),
+            settings=Settings(ai_max_retries=1),
+            retry_base_delay=0.01,
+        )
+        ok = await worker.process_job(
+            {
+                "kind": "innings_summary",
+                "match_id": fx["match"].id,
+                "external_code": fx["code"],
+                "innings_id": fx["inn"].id,
+                "innings_no": 1,
+            }
+        )
+        assert ok is False  # handled cleanly without raising
+    finally:
+        r = aioredis.from_url(get_settings().redis_url, decode_responses=True)
+        await r.delete(q_key, f"{enqueuer._dedup_prefix}:summary:{fx['match'].id}:{fx['inn'].id}")
+        await r.aclose()
+        enqueuer.close()

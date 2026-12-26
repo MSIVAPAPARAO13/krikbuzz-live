@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { CheckCircle2, Lock, Target } from "lucide-react";
 import { Link, useLocation } from "react-router-dom";
 
@@ -51,6 +51,11 @@ export default function PredictionsSection({
   const currentOverPrediction =
     currentKey && currentKey !== targetKey ? predictionsByKey[currentKey] : null;
 
+  useEffect(() => {
+    setError(null);
+    setSelectedBucket("");
+  }, [targetKey]);
+
   const handleSubmit = async (event) => {
     event.preventDefault();
     if (
@@ -78,9 +83,15 @@ export default function PredictionsSection({
       onPredictionSaved?.(saved);
       setSelectedBucket("");
     } catch (err) {
-      setError(err?.message || "Unable to submit prediction.");
-      if (err?.status === 409 || err?.status === 422) {
+      if (err?.status === 409) {
+        setError(null);
+        setSelectedBucket("");
         onMatchStateRefresh?.();
+      } else {
+        setError(err?.message || "Unable to submit prediction.");
+        if (err?.status === 422) {
+          onMatchStateRefresh?.();
+        }
       }
     } finally {
       inFlightRef.current = false;
@@ -91,6 +102,9 @@ export default function PredictionsSection({
   const recentUserPredictions = Object.values(predictionsByKey || {}).sort(
     (a, b) => b.innings - a.innings || b.over - a.over
   );
+  const legalBallsInCurrentOver = Number.isFinite(activeInnings?.legal_balls)
+    ? activeInnings.legal_balls % 6
+    : 0;
 
   return (
     <section aria-labelledby="predictions-heading" className="kb-card p-3 p-md-4">
@@ -115,7 +129,13 @@ export default function PredictionsSection({
         >
           <Lock size={15} className="text-muted flex-shrink-0 mt-1" aria-hidden="true" />
           <div>
-            <strong>Over {opportunity.currentOver} is locked</strong> (first delivery bowled).
+            <strong>Over {opportunity.currentOver} is locked</strong> (first delivery bowled
+            <span className="kb-tabular"> · {legalBallsInCurrentOver}/6 legal balls</span>).
+            {opportunity.targetOver && (
+              <div className="text-muted mt-1 kb-tabular">
+                Predictions for Over {opportunity.targetOver} close before its first delivery.
+              </div>
+            )}
             {currentOverPrediction && (
               <div className="text-muted mt-1">
                 Your pick for Over {opportunity.currentOver}:{" "}

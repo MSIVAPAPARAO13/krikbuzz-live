@@ -1,5 +1,38 @@
 import api from "../api.js";
 
+export async function listAdminMatches({ status, limit = 100, offset = 0 } = {}) {
+  const params = { limit, offset };
+  if (status) {
+    params.status = status;
+  }
+  const { data } = await api.get("/admin/matches", { params });
+  return data;
+}
+
+export async function listAdminTeams({ limit = 100, offset = 0 } = {}) {
+  const { data } = await api.get("/admin/teams", { params: { limit, offset } });
+  return data;
+}
+
+export async function createTeam({ name, short_name }) {
+  const { data } = await api.post("/admin/teams", { name, short_name });
+  return data;
+}
+
+export async function listAdminPlayers({ team_id, limit = 100, offset = 0 } = {}) {
+  const params = { limit, offset };
+  if (team_id != null) {
+    params.team_id = team_id;
+  }
+  const { data } = await api.get("/admin/players", { params });
+  return data;
+}
+
+export async function createPlayer(payload) {
+  const { data } = await api.post("/admin/players", payload);
+  return data;
+}
+
 export async function createMatch(payload) {
   const { data } = await api.post("/admin/matches", payload);
   return data;

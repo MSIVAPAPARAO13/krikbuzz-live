@@ -6,7 +6,11 @@ from app.api.deps import get_current_fan, get_prediction_service
 from app.core.config import get_settings
 from app.models import User
 from app.schemas.leaderboard import LeaderboardResponse
-from app.schemas.prediction import PredictionCreate, PredictionPublic
+from app.schemas.prediction import (
+    PredictionCreate,
+    PredictionListResponse,
+    PredictionPublic,
+)
 from app.services.errors import DuplicatePredictionError, NotFoundError
 from app.services.prediction_service import PredictionService
 
@@ -44,6 +48,27 @@ def submit_prediction(
     except ValueError as exc:
         raise HTTPException(
             status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)
+        ) from None
+
+
+@router.get(
+    "/matches/{external_code}/predictions",
+    response_model=PredictionListResponse,
+)
+def get_my_predictions(
+    external_code: str,
+    service: PredictionService = Depends(get_prediction_service),
+    current_user: User = Depends(get_current_fan),
+) -> PredictionListResponse:
+    """Return the authenticated fan's predictions for a match so reloads restore locked state."""
+    try:
+        return service.get_user_predictions(
+            user_id=current_user.id,
+            external_code=external_code,
+        )
+    except NotFoundError as exc:
+        raise HTTPException(
+            status.HTTP_404_NOT_FOUND, detail=f"{exc.entity} not found"
         ) from None
 
 

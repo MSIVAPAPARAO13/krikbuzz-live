@@ -13,7 +13,8 @@ Krikbuzz Live integrates Google Gemini (`backend/app/services/ai_provider.py`, `
 
 - **Bounded Worker Pool**: Enqueued in-process (`COMMENTARY_WORKER_CONCURRENCY=2`, `COMMENTARY_QUEUE_SIZE=256`) strictly **after** `ScoringService` commits a delivery.
 - **Zero Impact on Scoring**: Scoring requests never block waiting for Gemini latency; if Gemini fails or the queue reaches capacity, the committed delivery stands and the failure is logged without secrets.
-- **Real-Time Broadcast & Persistence**: Generated commentary is broadcast live as an `ai_commentary` WebSocket event (`match_id`, `sequence_no`, `text`, `created_at`) via Redis Pub/Sub and persisted on `balls.commentary` (when null) without altering any scoring columns.
+- **Real-Time Broadcast & Persistence**: Generated commentary is broadcast live as an `ai_commentary` WebSocket event (`match_id`, `sequence_no`, `text`, `created_at`), persisted on `balls.commentary` (when null), and attached live in `MatchDetailPage`.
+- **AI Innings Summary (3 Highlights)**: When an innings transitions to `completed` (all out, overs limit reached, or target chased), `ScoringService` enqueues an async `innings_summary` job on the same bounded `CommentaryWorker` queue after commit, publishing `ai_innings_summary` with 3 grounded highlights and scoreboard facts without blocking innings completion.
 - **Multi-Worker Note**: Production deployments currently run Uvicorn with `--workers 1` so one in-process `CommentaryWorker` handles generation cleanly without duplicating background queues.
 
 ## 3. Grounded "Ask Match" Assistant (`ask_match_service.py`)
