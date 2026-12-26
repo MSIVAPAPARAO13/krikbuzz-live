@@ -15,10 +15,11 @@ Database URL handling:
 
 from functools import lru_cache
 from pathlib import Path
-from urllib.parse import quote_plus
+from urllib.parse import quote_plus, urlsplit
 
-from pydantic import SecretStr
+from pydantic import SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+from sqlalchemy.engine import make_url
 
 _BACKEND_DIR = Path(__file__).resolve().parents[2]
 _ROOT_DIR = _BACKEND_DIR.parent
@@ -76,11 +77,110 @@ class Settings(BaseSettings):
 
     # PostgreSQL: either explicit parts (recommended) or a ready-made URL.
     db_host: str = "localhost"
-    db_port: int = 5432
+    db_port: int | None = 5432
     db_name: str = "krikbuzz"
     db_user: str = "postgres"
     db_password: str | None = None
     database_url: str | None = None
+
+    @field_validator("db_port", mode="before")
+    @classmethod
+    def _validate_db_port(cls, value):
+        """Allow explicit empty env values to be handled safely without crashing int()."""
+        if value is None:
+            return None
+        if isinstance(value, str):
+            stripped = value.strip()
+            if not stripped:
+                return None
+            try:
+                port = int(stripped)
+            except ValueError:
+                raise ValueError("DB_PORT must be an integer between 1 and 65535.") from None
+        elif isinstance(value, bool):
+            raise ValueError("DB_PORT must be an integer between 1 and 65535.")
+        elif isinstance(value, int):
+            port = value
+        else:
+            raise ValueError("DB_PORT must be an integer between 1 and 65535.")
+        if not 1 <= port <= 65535:
+            raise ValueError("DB_PORT must be between 1 and 65535.")
+        return port
+
+    @staticmethod
+    def _validate_database_url(raw_url: str) -> str:
+        """Validate and normalize a PostgreSQL URL without leaking credentials."""
+        url = raw_url.strip()
+        parsed = urlsplit(url)
+        allowed_schemes = {
+            "postgresql",
+            "postgresql+psycopg",
+            "postgres",
+            "postgresql+psycopg2",
+        }
+        if parsed.scheme not in allowed_schemes:
+            raise ValueError(
+                "Invalid DATABASE_URL: unsupported or missing PostgreSQL scheme."
+            )
+        if parsed.scheme in {"postgres", "postgresql"}:
+            url = f"postgresql+psycopg://{url.split('://', 1)[1]}"
+            parsed = urlsplit(url)
+
+        netloc = parsed.netloc
+        if not netloc:
+            raise ValueError("Invalid DATABASE_URL: missing host authority segment.")
+        if "@" in netloc:
+            if netloc.count("@") > 1:
+                raise ValueError(
+                    "Invalid DATABASE_URL: malformed credentials or unescaped '@' character."
+                )
+            hostport = netloc.rsplit("@", 1)[1]
+        else:
+            hostport = netloc
+
+        if hostport.startswith("["):
+            if "]" not in hostport:
+                raise ValueError("Invalid DATABASE_URL: malformed IPv6 host.")
+            _, after_bracket = hostport.split("]", 1)
+            if after_bracket:
+                if not after_bracket.startswith(":"):
+                    raise ValueError("Invalid DATABASE_URL: malformed host:port segment.")
+                port_part = after_bracket[1:]
+                if not port_part:
+                    raise ValueError(
+                        "Invalid DATABASE_URL: database port is empty after ':'."
+                    )
+                if not port_part.isdigit() or not (1 <= int(port_part) <= 65535):
+                    raise ValueError(
+                        "Invalid DATABASE_URL: database port must be between 1 and 65535."
+                    )
+        elif ":" in hostport:
+            if hostport.count(":") > 1:
+                raise ValueError("Invalid DATABASE_URL: malformed host:port segment.")
+            host_part, port_part = hostport.split(":", 1)
+            if not host_part.strip():
+                raise ValueError("Invalid DATABASE_URL: database host is missing.")
+            if not port_part:
+                raise ValueError(
+                    "Invalid DATABASE_URL: database port is empty after ':'."
+                )
+            if not port_part.isdigit() or not (1 <= int(port_part) <= 65535):
+                raise ValueError(
+                    "Invalid DATABASE_URL: database port must be between 1 and 65535."
+                )
+        elif not hostport.strip():
+            raise ValueError("Invalid DATABASE_URL: database host is missing.")
+
+        if not parsed.path.lstrip("/"):
+            raise ValueError("Invalid DATABASE_URL: database name is missing in path.")
+
+        try:
+            make_url(url)
+        except Exception:
+            raise ValueError(
+                "Invalid DATABASE_URL: malformed PostgreSQL connection string."
+            ) from None
+        return url
 
     def __repr__(self) -> str:  # pragma: no cover - safety guard for logs
         """Never render raw settings (which contain connection credentials)."""
@@ -97,19 +197,36 @@ class Settings(BaseSettings):
         return val
 
     def effective_database_url(self) -> str:
-        """Return the SQLAlchemy URL, preferring component-based settings.
+        """Return the validated SQLAlchemy URL, preferring component-based settings.
 
         Raises:
             RuntimeError: when neither DB_PASSWORD nor DATABASE_URL is set.
+            ValueError: when database parts or DATABASE_URL are malformed.
         """
-        if self.db_password is not None:
-            return (
+        if self.db_password is not None and self.db_password.strip() != "":
+            host = self.db_host.strip()
+            name = self.db_name.strip()
+            user = self.db_user.strip()
+            if not host or any(ch in host for ch in ":/@ \t\r\n"):
+                raise ValueError(
+                    "Invalid database configuration: DB_HOST must be a valid non-empty hostname."
+                )
+            if not name or not user:
+                raise ValueError(
+                    "Invalid database configuration: DB_NAME and DB_USER must be non-empty."
+                )
+            if self.db_port is None or not (1 <= self.db_port <= 65535):
+                raise ValueError(
+                    "Invalid database configuration: DB_PORT must be an integer between 1 and 65535."
+                )
+            url = (
                 "postgresql+psycopg://"
-                f"{quote_plus(self.db_user)}:{quote_plus(self.db_password)}"
-                f"@{self.db_host}:{self.db_port}/{self.db_name}"
+                f"{quote_plus(user)}:{quote_plus(self.db_password)}"
+                f"@{host}:{self.db_port}/{quote_plus(name)}"
             )
-        if self.database_url:
-            return self.database_url
+            return self._validate_database_url(url)
+        if self.database_url and self.database_url.strip():
+            return self._validate_database_url(self.database_url)
         raise RuntimeError(
             "No database configuration: set DB_HOST/DB_PORT/DB_NAME/DB_USER/"
             "DB_PASSWORD (preferred) or DATABASE_URL in the environment or "

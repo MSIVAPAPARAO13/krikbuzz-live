@@ -16,14 +16,28 @@ Pooling choices:
   later phase.
 """
 
+import logging
+
 from sqlalchemy import create_engine, text
 
 from app.core.config import get_settings
 
+logger = logging.getLogger(__name__)
+
 settings = get_settings()
 
+
+def build_database_url() -> str:
+    """Resolve and validate the runtime database URL without logging secrets."""
+    try:
+        return settings.effective_database_url()
+    except (RuntimeError, ValueError) as exc:
+        logger.error("Invalid database startup configuration: %s", exc)
+        raise RuntimeError(str(exc)) from None
+
+
 engine = create_engine(
-    settings.effective_database_url(),
+    build_database_url(),
     pool_pre_ping=True,
     pool_size=5,
     max_overflow=10,
